@@ -1,0 +1,8 @@
+{
+  "name": "ArrangeOST",
+  "description": "FOH Operations — Xếp ca nhà hàng F&B",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

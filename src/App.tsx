@@ -6,6 +6,8 @@ import {
   Zap,
   ClipboardCopy,
   Search,
+  Save,
+  Check,
 } from 'lucide-react';
 import type {
   ActiveTab,
@@ -46,7 +48,9 @@ import { EventModal } from './components/EventModal';
 import { StaffModal } from './components/StaffModal';
 import { ConfirmModal } from './components/ConfirmModal';
 
-const STORAGE_KEYS = {
+const SAVED_SNAPSHOT_KEY = 'foh_ops_saved_snapshot_v4';
+
+const LEGACY_STORAGE_KEYS = {
   employees: 'foh_ops_employees_v3',
   shifts: 'foh_ops_shifts_v3',
   availability: 'foh_ops_availability_v3',
@@ -54,7 +58,16 @@ const STORAGE_KEYS = {
   lastScheduledAt: 'foh_ops_last_run_v3',
 };
 
-function loadStorage<T>(key: string, fallback: T): T {
+interface SavedSnapshot {
+  employees: Employee[];
+  shifts: ShiftEntry[];
+  availability: AvailabilityMap;
+  events: DayEvent[];
+  lastScheduledAt: string;
+  savedAt: string;
+}
+
+function loadLegacyOrDefault<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
@@ -64,28 +77,70 @@ function loadStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function normalizeEmployees(list: Employee[]): Employee[] {
+  return list.map((emp) => ({
+    ...emp,
+    daysPerWeek: emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5),
+  }));
+}
+
+function loadSavedSnapshot(): SavedSnapshot {
+  const defaultSnapshot: SavedSnapshot = {
+    employees: normalizeEmployees(
+      loadLegacyOrDefault(LEGACY_STORAGE_KEYS.employees, INITIAL_EMPLOYEES)
+    ),
+    shifts: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.shifts, INITIAL_SHIFTS),
+    availability: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.availability, INITIAL_AVAILABILITY),
+    events: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.events, INITIAL_EVENTS),
+    lastScheduledAt: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.lastScheduledAt, '00:52:25 08/12/2026'),
+    savedAt: '00:52:25 08/12/2026',
+  };
+
+  try {
+    const raw = localStorage.getItem(SAVED_SNAPSHOT_KEY);
+    if (!raw) {
+      localStorage.setItem(SAVED_SNAPSHOT_KEY, JSON.stringify(defaultSnapshot));
+      return defaultSnapshot;
+    }
+    const parsed = JSON.parse(raw) as Partial<SavedSnapshot>;
+    return {
+      employees: normalizeEmployees(parsed.employees ?? defaultSnapshot.employees),
+      shifts: parsed.shifts ?? defaultSnapshot.shifts,
+      availability: parsed.availability ?? defaultSnapshot.availability,
+      events: parsed.events ?? defaultSnapshot.events,
+      lastScheduledAt: parsed.lastScheduledAt ?? defaultSnapshot.lastScheduledAt,
+      savedAt: parsed.savedAt ?? defaultSnapshot.savedAt,
+    };
+  } catch {
+    return defaultSnapshot;
+  }
+}
+
+function writeSavedSnapshot(snapshot: SavedSnapshot): void {
+  try {
+    localStorage.setItem(SAVED_SNAPSHOT_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export const App: React.FC = () => {
+  const initialSnapshot = useMemo(() => loadSavedSnapshot(), []);
+
   const [currentMonday, setCurrentMonday] = useState<string>(SAMPLE_WEEK_MONDAY);
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
 
-  const [employees, setEmployees] = useState<Employee[]>(() =>
-    loadStorage<Employee[]>(STORAGE_KEYS.employees, INITIAL_EMPLOYEES)
-  );
-  const [shifts, setShifts] = useState<ShiftEntry[]>(() =>
-    loadStorage<ShiftEntry[]>(STORAGE_KEYS.shifts, INITIAL_SHIFTS)
-  );
-  const [availability, setAvailability] = useState<AvailabilityMap>(() =>
-    loadStorage<AvailabilityMap>(STORAGE_KEYS.availability, INITIAL_AVAILABILITY)
-  );
-  const [events, setEvents] = useState<DayEvent[]>(() =>
-    loadStorage<DayEvent[]>(STORAGE_KEYS.events, INITIAL_EVENTS)
-  );
-  const [lastScheduledAt, setLastScheduledAt] = useState<string>(() =>
-    loadStorage<string>(STORAGE_KEYS.lastScheduledAt, '00:52:25 08/12/2026')
-  );
+  const [employees, setEmployees] = useState<Employee[]>(initialSnapshot.employees);
+  const [shifts, setShifts] = useState<ShiftEntry[]>(initialSnapshot.shifts);
+  const [availability, setAvailability] = useState<AvailabilityMap>(initialSnapshot.availability);
+  const [events, setEvents] = useState<DayEvent[]>(initialSnapshot.events);
+  const [lastScheduledAt, setLastScheduledAt] = useState<string>(initialSnapshot.lastScheduledAt);
+  const [savedAt, setSavedAt] = useState<string>(initialSnapshot.savedAt);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
 
   // Filters on Lịch xếp tab
   const [activeRoleFilter, setActiveRoleFilter] = useState<ShiftRole | null>(null);
+  const [activeOverBudgetFilter, setActiveOverBudgetFilter] = useState<boolean>(false);
   const [hideEmptyEmployees, setHideEmptyEmployees] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -114,19 +169,6 @@ export const App: React.FC = () => {
     | { type: 'restoreSample' }
     | null
   >(null);
-
-  // Persist locally
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.employees, JSON.stringify(employees));
-      localStorage.setItem(STORAGE_KEYS.shifts, JSON.stringify(shifts));
-      localStorage.setItem(STORAGE_KEYS.availability, JSON.stringify(availability));
-      localStorage.setItem(STORAGE_KEYS.events, JSON.stringify(events));
-      localStorage.setItem(STORAGE_KEYS.lastScheduledAt, JSON.stringify(lastScheduledAt));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [employees, shifts, availability, events, lastScheduledAt]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -157,8 +199,37 @@ export const App: React.FC = () => {
     setShifts(nextShifts);
     const ts = formatTimestampVN(new Date());
     setLastScheduledAt(ts);
+    setHasUnsavedChanges(true);
     setActiveTab('schedule');
-    setToastMessage('Đã xếp ca theo 6 khung giờ chuẩn (giữ nguyên các ca đã chỉnh tay).');
+    setToastMessage('Đã xếp ca xong. Bấm nút "Lưu" dưới chữ OFF để lưu cố định lịch này.');
+  };
+
+  // Explicit Save ("Lưu") - locks the saved snapshot until a new schedule is generated and Lưu is clicked again
+  const handleSaveSchedule = () => {
+    const nowTs = formatTimestampVN(new Date());
+    writeSavedSnapshot({
+      employees,
+      shifts,
+      availability,
+      events,
+      lastScheduledAt,
+      savedAt: nowTs,
+    });
+    setSavedAt(nowTs);
+    setHasUnsavedChanges(false);
+    setToastMessage('Đã lưu toàn bộ lịch đi làm. Lịch giữ nguyên không đổi trừ khi có lịch mới và bấm Lưu.');
+  };
+
+  const handleRevertToSaved = () => {
+    const snap = loadSavedSnapshot();
+    setEmployees(snap.employees);
+    setShifts(snap.shifts);
+    setAvailability(snap.availability);
+    setEvents(snap.events);
+    setLastScheduledAt(snap.lastScheduledAt);
+    setSavedAt(snap.savedAt);
+    setHasUnsavedChanges(false);
+    setToastMessage('Đã hoàn tác về bản lịch đã lưu gần nhất.');
   };
 
   // Copy schedule to FOH table (clipboard TSV/text + confirmation)
@@ -172,9 +243,11 @@ export const App: React.FC = () => {
         );
         if (dayShifts.length === 0) return '-';
         return dayShifts
-          .map((s) =>
-            s.role === 'OFF' ? 'OFF' : `${s.startTime}-${s.endTime} ${s.subLabel || s.role}`
-          )
+          .map((s) => {
+            const base =
+              s.role === 'OFF' ? 'OFF' : `${s.startTime}-${s.endTime} ${s.subLabel || s.role}`;
+            return s.note ? `${base} (${s.note})` : base;
+          })
           .join(' / ');
       });
       return [emp.name, ...cells].join('\t');
@@ -199,6 +272,8 @@ export const App: React.FC = () => {
       startTime: string;
       endTime: string;
       isManual: boolean;
+      isOverBudget?: boolean;
+      note?: string;
     },
     targetShiftId: string | null
   ) => {
@@ -216,6 +291,8 @@ export const App: React.FC = () => {
                 startTime: data.startTime,
                 endTime: data.endTime,
                 isManual: data.isManual,
+                isOverBudget: data.isOverBudget,
+                note: data.note,
               }
             : s
         )
@@ -232,14 +309,18 @@ export const App: React.FC = () => {
           startTime: data.startTime,
           endTime: data.endTime,
           isManual: data.isManual,
+          isOverBudget: data.isOverBudget,
+          note: data.note,
         },
       ]);
     }
+    setHasUnsavedChanges(true);
     setShiftModalState(null);
   };
 
   const handleDeleteShift = (shiftId: string) => {
     setShifts((prev) => prev.filter((s) => s.id !== shiftId));
+    setHasUnsavedChanges(true);
     setShiftModalState(null);
   };
 
@@ -248,6 +329,7 @@ export const App: React.FC = () => {
     title: string;
     startTime: string;
     endTime: string;
+    note?: string;
   }) => {
     if (!eventModalState) return;
     const { day, editingEvent } = eventModalState;
@@ -255,7 +337,13 @@ export const App: React.FC = () => {
       setEvents((prev) =>
         prev.map((ev) =>
           ev.id === editingEvent.id
-            ? { ...ev, title: data.title, startTime: data.startTime, endTime: data.endTime }
+            ? {
+                ...ev,
+                title: data.title,
+                startTime: data.startTime,
+                endTime: data.endTime,
+                note: data.note,
+              }
             : ev
         )
       );
@@ -268,14 +356,17 @@ export const App: React.FC = () => {
           title: data.title,
           startTime: data.startTime,
           endTime: data.endTime,
+          note: data.note,
         },
       ]);
     }
+    setHasUnsavedChanges(true);
     setEventModalState(null);
   };
 
   const handleDeleteEvent = (eventId: string) => {
     setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+    setHasUnsavedChanges(true);
     setEventModalState(null);
   };
 
@@ -284,6 +375,8 @@ export const App: React.FC = () => {
     name: string;
     contractType: ContractType;
     targetHours: number;
+    daysPerWeek: number;
+    note?: string;
     skills: ShiftRole[];
   }) => {
     const editing = staffModalState.editingEmployee;
@@ -296,6 +389,8 @@ export const App: React.FC = () => {
                 name: data.name,
                 contractType: data.contractType,
                 targetHours: data.targetHours,
+                daysPerWeek: data.daysPerWeek,
+                note: data.note,
                 skills: data.skills,
               }
             : emp
@@ -308,17 +403,21 @@ export const App: React.FC = () => {
         name: data.name,
         contractType: data.contractType,
         targetHours: data.targetHours,
+        daysPerWeek: data.daysPerWeek,
+        note: data.note,
         skills: data.skills,
       };
       setEmployees((prev) => [...prev, newEmp]);
       setToastMessage(`Đã thêm nhân sự ${data.name}.`);
     }
+    setHasUnsavedChanges(true);
     setStaffModalState({ open: false, editingEmployee: null });
   };
 
   const handleConfirmDeleteEmployee = (employee: Employee) => {
     setEmployees((prev) => prev.filter((e) => e.id !== employee.id));
     setShifts((prev) => prev.filter((s) => s.employeeId !== employee.id));
+    setHasUnsavedChanges(true);
     setConfirmState(null);
     setToastMessage(`Đã xóa nhân sự ${employee.name}.`);
   };
@@ -333,6 +432,7 @@ export const App: React.FC = () => {
       ...prev,
       [`${employeeId}_${dateStr}`]: entry,
     }));
+    setHasUnsavedChanges(true);
   };
 
   const handleFillSampleAvailability = () => {
@@ -360,17 +460,29 @@ export const App: React.FC = () => {
       });
       return next;
     });
+    setHasUnsavedChanges(true);
     setToastMessage('Đã điền khung giờ rảnh mẫu cho tất cả nhân sự trong tuần.');
   };
 
   // Restore sample data
   const handleConfirmRestoreSample = () => {
+    const restoredTs = '00:52:25 08/12/2026';
     setCurrentMonday(SAMPLE_WEEK_MONDAY);
     setEmployees(INITIAL_EMPLOYEES);
     setShifts(INITIAL_SHIFTS);
     setAvailability(INITIAL_AVAILABILITY);
     setEvents(INITIAL_EVENTS);
-    setLastScheduledAt('00:52:25 08/12/2026');
+    setLastScheduledAt(restoredTs);
+    setSavedAt(restoredTs);
+    setHasUnsavedChanges(false);
+    writeSavedSnapshot({
+      employees: INITIAL_EMPLOYEES,
+      shifts: INITIAL_SHIFTS,
+      availability: INITIAL_AVAILABILITY,
+      events: INITIAL_EVENTS,
+      lastScheduledAt: restoredTs,
+      savedAt: restoredTs,
+    });
     setConfirmState(null);
     setToastMessage('Đã khôi phục dữ liệu mẫu FOH Operations.');
   };
@@ -404,9 +516,27 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-zinc-600">
-            <span>Tự động lưu cục bộ</span>
-            <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
+          <div className="flex items-center gap-3 text-zinc-600">
+            {hasUnsavedChanges ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleRevertToSaved}
+                  className="text-zinc-500 underline decoration-zinc-400 underline-offset-2 transition-colors hover:text-zinc-900"
+                >
+                  Hoàn tác bản đã lưu
+                </button>
+                <div className="flex items-center gap-1.5 font-medium text-amber-700">
+                  <span>Có lịch mới chưa lưu</span>
+                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center gap-2">
+                <span>Đã lưu cố định ({savedAt})</span>
+                <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -531,32 +661,119 @@ export const App: React.FC = () => {
         <div className="mt-4">
           {activeTab === 'schedule' && (
             <div className="space-y-3.5">
-              {/* Role Filter Bar */}
-              <div className="no-print flex flex-wrap items-center gap-3">
-                {ROLE_ORDER.map((roleKey) => {
-                  const cfg = ROLE_CONFIGS[roleKey];
-                  const isSelected = activeRoleFilter === roleKey;
-                  return (
-                    <button
-                      key={roleKey}
-                      type="button"
-                      onClick={() =>
-                        setActiveRoleFilter((prev) => (prev === roleKey ? null : roleKey))
-                      }
-                      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                        isSelected
-                          ? 'border border-zinc-900 bg-white font-semibold text-zinc-900 shadow-2xs'
-                          : 'border border-transparent text-zinc-700 hover:bg-white/70'
-                      }`}
-                    >
-                      <span
-                        className="h-3 w-3 shrink-0 rounded-sm border border-zinc-300/80"
-                        style={{ backgroundColor: cfg.swatchColor }}
-                      />
-                      <span>{cfg.filterLabel}</span>
-                    </button>
-                  );
-                })}
+              {/* Role Filter Bar + Dư định biên row + nút Lưu dưới chữ OFF thục lề sang phải */}
+              <div className="no-print space-y-2">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                  {ROLE_ORDER.map((roleKey) => {
+                    const cfg = ROLE_CONFIGS[roleKey];
+                    const isSelected = activeRoleFilter === roleKey;
+
+                    if (roleKey === 'OFF') {
+                      return (
+                        <div key={roleKey} className="relative flex items-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveOverBudgetFilter(false);
+                              setActiveRoleFilter((prev) => (prev === roleKey ? null : roleKey));
+                            }}
+                            className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              isSelected
+                                ? 'border border-zinc-900 bg-white font-semibold text-zinc-900 shadow-2xs'
+                                : 'border border-transparent text-zinc-700 hover:bg-white/70'
+                            }`}
+                          >
+                            <span
+                              className="h-3.5 w-3.5 shrink-0 rounded-[4px] border border-zinc-300/90"
+                              style={{ backgroundColor: cfg.swatchColor }}
+                            />
+                            <span>{cfg.filterLabel}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleSaveSchedule}
+                            title={
+                              hasUnsavedChanges
+                                ? 'Bấm Lưu để cố định toàn bộ lịch mới'
+                                : `Đã lưu cố định lúc ${savedAt}`
+                            }
+                            className={`hidden md:inline-flex md:absolute md:top-full md:left-5 md:mt-2 z-10 items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                              hasUnsavedChanges
+                                ? 'border-[#1F4B38] bg-[#1F4B38] text-white shadow-xs hover:bg-[#173A2B]'
+                                : 'border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
+                            }`}
+                          >
+                            {hasUnsavedChanges ? (
+                              <Save className="h-3.5 w-3.5" />
+                            ) : (
+                              <Check className="h-3.5 w-3.5" />
+                            )}
+                            <span>Lưu</span>
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <button
+                        key={roleKey}
+                        type="button"
+                        onClick={() => {
+                          setActiveOverBudgetFilter(false);
+                          setActiveRoleFilter((prev) => (prev === roleKey ? null : roleKey));
+                        }}
+                        className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                          isSelected
+                            ? 'border border-zinc-900 bg-white font-semibold text-zinc-900 shadow-2xs'
+                            : 'border border-transparent text-zinc-700 hover:bg-white/70'
+                        }`}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 shrink-0 rounded-[4px] border border-zinc-300/90"
+                          style={{ backgroundColor: cfg.swatchColor }}
+                        />
+                        <span>{cfg.filterLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Second legend row: Dư định biên (máy xếp để đủ ngày công) + mobile Save fallback */}
+                <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveRoleFilter(null);
+                      setActiveOverBudgetFilter((prev) => !prev);
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      activeOverBudgetFilter
+                        ? 'border border-amber-700 bg-white font-semibold text-amber-900 shadow-2xs'
+                        : 'border border-transparent text-zinc-700 hover:bg-white/70'
+                    }`}
+                  >
+                    <span className="h-3.5 w-5 shrink-0 rounded-[4px] border-2 border-dashed border-[#B45309] bg-transparent" />
+                    <span>Dư định biên (máy xếp để đủ ngày công)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveSchedule}
+                    className={`inline-flex md:hidden items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      hasUnsavedChanges
+                        ? 'border-[#1F4B38] bg-[#1F4B38] text-white shadow-xs hover:bg-[#173A2B]'
+                        : 'border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
+                    }`}
+                  >
+                    {hasUnsavedChanges ? (
+                      <Save className="h-3.5 w-3.5" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    <span>Lưu</span>
+                  </button>
+                </div>
               </div>
 
               {/* Stats Summary Strip */}
@@ -626,6 +843,7 @@ export const App: React.FC = () => {
                 shifts={shifts}
                 events={events}
                 activeRoleFilter={activeRoleFilter}
+                activeOverBudgetFilter={activeOverBudgetFilter}
                 hideEmptyEmployees={hideEmptyEmployees}
                 searchQuery={searchQuery}
                 onCellClick={(employee, day) =>
@@ -658,8 +876,6 @@ export const App: React.FC = () => {
           {activeTab === 'staff' && (
             <StaffTab
               employees={employees}
-              days={weekDays}
-              shifts={shifts}
               onAddStaff={() =>
                 setStaffModalState({ open: true, editingEmployee: null })
               }

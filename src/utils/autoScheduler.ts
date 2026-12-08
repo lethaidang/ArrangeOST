@@ -76,6 +76,8 @@ const DAILY_DEMAND_TEMPLATES: DemandTemplate[] = [
   { role: 'Host', startTime: '18:00', endTime: '22:00', startMin: 18 * 60, endMin: 22 * 60 },
   { role: 'Server', startTime: '06:00', endTime: '10:00', startMin: 6 * 60, endMin: 10 * 60 },
   { role: 'Cashier', subLabel: 'Cashier dining', startTime: '10:00', endTime: '14:00', startMin: 10 * 60, endMin: 14 * 60 },
+  { role: 'Dọn bàn', startTime: '10:00', endTime: '14:00', startMin: 10 * 60, endMin: 14 * 60 },
+  { role: 'BKT shipper', startTime: '10:00', endTime: '18:00', startMin: 10 * 60, endMin: 18 * 60 },
 ];
 
 /**
@@ -101,10 +103,12 @@ export function runAutoSchedule(params: {
     (s) => !weekDateSet.has(s.date) || s.isManual
   );
 
-  // Track hours already scheduled per employee in this week
+  // Track hours and unique work dates already scheduled per employee in this week
   const empWeeklyHours = new Map<string, number>();
+  const empWorkDays = new Map<string, Set<string>>();
   for (const emp of employees) {
     empWeeklyHours.set(emp.id, 0);
+    empWorkDays.set(emp.id, new Set<string>());
   }
   for (const s of preservedShifts) {
     if (!weekDateSet.has(s.date)) continue;
@@ -112,6 +116,10 @@ export function runAutoSchedule(params: {
       s.employeeId,
       (empWeeklyHours.get(s.employeeId) ?? 0) + getShiftDurationHours(s)
     );
+    if (s.role !== 'OFF') {
+      const workSet = empWorkDays.get(s.employeeId);
+      if (workSet) workSet.add(s.date);
+    }
   }
 
   // Track which employee-days already have a manual shift
@@ -188,8 +196,10 @@ export function runAutoSchedule(params: {
       }
 
       const currentWeekly = empWeeklyHours.get(emp.id) ?? 0;
+      const currentWorkDays = empWorkDays.get(emp.id)?.size ?? 0;
+      const maxDaysPerWeek = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
       const remainingBudget = emp.targetHours - currentWeekly;
-      if (remainingBudget < 4) {
+      if (currentWorkDays >= maxDaysPerWeek || remainingBudget < 4) {
         generatedShifts.push({
           id: createId('auto_off'),
           employeeId: emp.id,
@@ -233,6 +243,7 @@ export function runAutoSchedule(params: {
         endTime: string;
         hours: number;
         score: number;
+        isOverBudget?: boolean;
       } | null = null;
 
       for (const demand of demands) {
@@ -258,11 +269,12 @@ export function runAutoSchedule(params: {
             endTime: matchingSlot.endTime,
             hours: matchingSlot.hours,
             score: totalScore,
+            isOverBudget: false,
           };
         }
       }
 
-      // Fallback: pick the longest eligible standard slot with primary skill
+      // Fallback: pick the longest eligible standard slot with primary skill ("Dư định biên - đủ ngày công")
       if (!bestMatch && allowedSkills.length > 0) {
         const primaryRole = allowedSkills[0];
         const sortedEligible = [...eligibleSlots].sort((a, b) => b.hours - a.hours);
@@ -275,6 +287,7 @@ export function runAutoSchedule(params: {
             endTime: chosen.endTime,
             hours: chosen.hours,
             score: 1,
+            isOverBudget: true,
           };
         }
       }
@@ -289,9 +302,12 @@ export function runAutoSchedule(params: {
           startTime: bestMatch.startTime,
           endTime: bestMatch.endTime,
           isManual: false,
+          isOverBudget: bestMatch.isOverBudget,
         });
 
         empWeeklyHours.set(emp.id, currentWeekly + bestMatch.hours);
+        const workSet = empWorkDays.get(emp.id);
+        if (workSet) workSet.add(day.dateStr);
         dayCounts.set(bestMatch.role, (dayCounts.get(bestMatch.role) ?? 0) + 1);
       }
     }

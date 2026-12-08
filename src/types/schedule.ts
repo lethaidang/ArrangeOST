@@ -1,10 +1,12 @@
 export type ShiftRole =
+  | 'Server'
   | 'Host'
   | 'Cashier'
-  | 'Booking'
   | 'Shift leader'
+  | 'Booking'
+  | 'Dọn bàn'
+  | 'BKT shipper'
   | 'Training'
-  | 'Server'
   | 'OFF';
 
 export type ContractType = 'FT' | 'PT';
@@ -28,12 +30,15 @@ export interface Employee {
   contractType: ContractType;
   skills: ShiftRole[];
   targetHours: number;
+  daysPerWeek?: number;
+  note?: string;
 }
 
 export interface AvailabilityEntry {
   available: boolean;
   startTime: string; // HH:mm
   endTime: string; // HH:mm
+  note?: string;
 }
 
 export type AvailabilityMap = Record<string, AvailabilityEntry>; // key: `${employeeId}_${dateStr}`
@@ -44,6 +49,7 @@ export interface DayEvent {
   title: string;
   startTime: string; // HH:mm
   endTime: string; // HH:mm
+  note?: string;
 }
 
 export interface ShiftEntry {
@@ -55,6 +61,8 @@ export interface ShiftEntry {
   startTime: string; // HH:mm
   endTime: string; // HH:mm
   isManual: boolean; // "giữ (đã chỉnh tay)"
+  isOverBudget?: boolean; // "Dư định biên (máy xếp để đủ ngày công)"
+  note?: string;
 }
 
 export interface DayColumn {

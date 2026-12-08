@@ -15,6 +15,7 @@ interface ScheduleGridProps {
   shifts: ShiftEntry[];
   events: DayEvent[];
   activeRoleFilter: ShiftRole | null;
+  activeOverBudgetFilter?: boolean;
   hideEmptyEmployees: boolean;
   searchQuery: string;
   onCellClick: (employee: Employee, day: DayColumn) => void;
@@ -29,6 +30,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
   shifts,
   events,
   activeRoleFilter,
+  activeOverBudgetFilter = false,
   hideEmptyEmployees,
   searchQuery,
   onCellClick,
@@ -158,15 +160,22 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                           key={ev.id}
                           type="button"
                           onClick={() => onEditEventClick(day, ev)}
-                          className="flex w-full items-center gap-1.5 border-l-2 border-zinc-800 pl-2 text-left text-[11px] leading-snug transition-colors hover:bg-zinc-100/80 rounded-r py-0.5"
-                          title="Bấm để sửa hoặc xóa sự kiện"
+                          className="flex w-full flex-col border-l-2 border-zinc-800 pl-2 text-left text-[11px] leading-snug transition-colors hover:bg-zinc-100/80 rounded-r py-0.5"
+                          title={ev.note ? `${ev.title} (${ev.note})` : 'Bấm để sửa hoặc xóa sự kiện'}
                         >
-                          <span className="truncate font-semibold text-zinc-900">
-                            {ev.title}
-                          </span>
-                          <span className="font-mono-tabular shrink-0 text-zinc-500">
-                            {ev.startTime}–{ev.endTime}
-                          </span>
+                          <div className="flex w-full items-center gap-1.5">
+                            <span className="truncate font-semibold text-zinc-900">
+                              {ev.title}
+                            </span>
+                            <span className="font-mono-tabular shrink-0 text-zinc-500">
+                              {ev.startTime}–{ev.endTime}
+                            </span>
+                          </div>
+                          {ev.note && (
+                            <span className="truncate text-[10px] italic text-zinc-500">
+                              {ev.note}
+                            </span>
+                          )}
                         </button>
                       ))}
                     </div>
@@ -196,8 +205,13 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                       {employee.name}
                     </div>
                     <div className="mt-0.5 text-[11px] text-zinc-500">
-                      {employee.contractType} · {skillsSummary || 'Chưa gắn vị trí'}
+                      {employee.contractType} · {employee.daysPerWeek ?? (employee.contractType === 'FT' ? 6 : 5)} ngày/tuần · {skillsSummary || 'Chưa gắn vị trí'}
                     </div>
+                    {employee.note && (
+                      <div className="mt-1 text-[11px] italic text-zinc-500">
+                        {employee.note}
+                      </div>
+                    )}
                     <div className="mt-2">
                       <span className="font-mono-tabular inline-block rounded-md bg-[#EAE8E1] px-2 py-0.5 text-[11px] font-semibold text-zinc-800">
                         {formatHoursComma(weeklyHours, 1)}h / {employee.targetHours}h
@@ -227,8 +241,12 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                           {cellShifts.map((shift) => {
                             const cfg = ROLE_CONFIGS[shift.role];
                             const isDimmed =
-                              activeRoleFilter !== null && shift.role !== activeRoleFilter;
+                              (activeRoleFilter !== null && shift.role !== activeRoleFilter) ||
+                              (activeOverBudgetFilter && !shift.isOverBudget);
                             const displayRole = shift.subLabel || cfg.label;
+                            const borderStyleClass = shift.isOverBudget
+                              ? 'border-2 border-dashed border-[#B45309]'
+                              : `border ${cfg.borderClass}`;
 
                             if (shift.role === 'OFF') {
                               return (
@@ -242,9 +260,14 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                                     isDimmed ? 'opacity-25' : 'opacity-100'
                                   }`}
                                 >
-                                  <div className="rounded-md bg-[#D1D3D6] px-2.5 py-1.5 text-center text-[11px] font-bold tracking-wide text-white">
+                                  <div className="rounded-md bg-[#A1A1AA] px-2.5 py-1.5 text-center text-[11px] font-bold tracking-wide text-white">
                                     OFF
                                   </div>
+                                  {shift.note && (
+                                    <div className="mt-1 break-words text-[11px] italic text-zinc-600">
+                                      {shift.note}
+                                    </div>
+                                  )}
                                   {shift.isManual && (
                                     <div className="mt-1 text-[11px] text-zinc-600">
                                       giữ (đã chỉnh tay)
@@ -266,11 +289,16 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                                 }`}
                               >
                                 <div
-                                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium leading-snug ${cfg.bgClass} ${cfg.textClass} ${cfg.borderClass}`}
+                                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium leading-snug ${borderStyleClass} ${cfg.bgClass} ${cfg.textClass}`}
                                 >
                                   <span className="font-mono-tabular">{shift.startTime}–{shift.endTime}</span>{' '}
                                   <span className="font-semibold">{displayRole}</span>
                                 </div>
+                                {shift.note && (
+                                  <div className="mt-1 break-words text-[11px] italic text-zinc-600">
+                                    {shift.note}
+                                  </div>
+                                )}
                                 {shift.isManual && (
                                   <div className="mt-1 text-[11px] text-zinc-600">
                                     giữ (đã chỉnh tay)

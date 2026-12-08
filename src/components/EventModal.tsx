@@ -6,7 +6,7 @@ import { SHIFT_PRESETS } from '../utils/shiftUtils';
 interface EventModalProps {
   day: DayColumn;
   editingEvent: DayEvent | null;
-  onSave: (data: { title: string; startTime: string; endTime: string }) => void;
+  onSave: (data: { title: string; startTime: string; endTime: string; note?: string }) => void;
   onDelete?: (eventId: string) => void;
   onClose: () => void;
 }
@@ -28,6 +28,7 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [title, setTitle] = useState(editingEvent?.title ?? '');
   const [startTime, setStartTime] = useState(initialSlot.startTime);
   const [endTime, setEndTime] = useState(initialSlot.endTime);
+  const [note, setNote] = useState(editingEvent?.note ?? '');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,6 +37,7 @@ export const EventModal: React.FC<EventModalProps> = ({
       title: title.trim(),
       startTime,
       endTime,
+      note: note.trim() || undefined,
     });
   };
 
@@ -119,6 +121,19 @@ export const EventModal: React.FC<EventModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-zinc-700">
+              Ghi chú (tùy chọn)
+            </label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Ví dụ: Cần tăng cường 2 Server, setup sân khấu trước 30 phút..."
+              className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+            />
           </div>
 
           <div className="flex items-center justify-between gap-3 border-t border-zinc-100 pt-4">

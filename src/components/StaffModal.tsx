@@ -9,6 +9,8 @@ interface StaffModalProps {
     name: string;
     contractType: ContractType;
     targetHours: number;
+    daysPerWeek: number;
+    note?: string;
     skills: ShiftRole[];
   }) => void;
   onClose: () => void;
@@ -23,9 +25,10 @@ export const StaffModal: React.FC<StaffModalProps> = ({
   const [contractType, setContractType] = useState<ContractType>(
     editingEmployee?.contractType ?? 'FT'
   );
-  const [targetHours, setTargetHours] = useState<number>(
-    editingEmployee?.targetHours ?? 44
+  const [daysPerWeek, setDaysPerWeek] = useState<number>(
+    editingEmployee?.daysPerWeek ?? (editingEmployee?.contractType === 'PT' ? 5 : 6)
   );
+  const [note, setNote] = useState(editingEmployee?.note ?? '');
   const [skills, setSkills] = useState<ShiftRole[]>(
     editingEmployee?.skills ?? ['Server', 'Host']
   );
@@ -39,7 +42,7 @@ export const StaffModal: React.FC<StaffModalProps> = ({
   const handleContractChange = (nextType: ContractType) => {
     setContractType(nextType);
     if (!editingEmployee) {
-      setTargetHours(nextType === 'FT' ? 44 : 24);
+      setDaysPerWeek(nextType === 'FT' ? 6 : 5);
     }
   };
 
@@ -47,10 +50,13 @@ export const StaffModal: React.FC<StaffModalProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
     const finalSkills: ShiftRole[] = skills.length > 0 ? skills : ['Server'];
+    const clampedDays = Math.min(7, Math.max(1, Number(daysPerWeek) || 6));
     onSave({
       name: name.trim().toUpperCase(),
       contractType,
-      targetHours: Math.max(4, Math.min(60, Number(targetHours) || 24)),
+      targetHours: editingEmployee?.targetHours ?? clampedDays * 8,
+      daysPerWeek: clampedDays,
+      note: note.trim() || undefined,
       skills: finalSkills,
     });
   };
@@ -63,7 +69,7 @@ export const StaffModal: React.FC<StaffModalProps> = ({
       aria-modal="true"
     >
       <div
-        className="w-full max-w-md rounded-xl border border-[#E7E5DE] bg-white p-6 shadow-xl"
+        className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-xl border border-[#E7E5DE] bg-white p-6 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-zinc-100 pb-4">
@@ -72,7 +78,7 @@ export const StaffModal: React.FC<StaffModalProps> = ({
               {editingEmployee ? 'Chỉnh sửa hồ sơ nhân sự' : 'Thêm nhân sự mới'}
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Thiết lập hợp đồng (FT/PT), định mức giờ/tuần và các vị trí đảm nhận.
+              Thiết lập hợp đồng (FT/PT), số ngày làm/tuần, ghi chú và các vị trí đảm nhận.
             </p>
           </div>
           <button
@@ -106,7 +112,7 @@ export const StaffModal: React.FC<StaffModalProps> = ({
               <span className="block text-xs font-semibold text-zinc-700">
                 Loại hợp đồng
               </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
                 {(['FT', 'PT'] as ContractType[]).map((type) => (
                   <button
                     key={type}
@@ -126,17 +132,19 @@ export const StaffModal: React.FC<StaffModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-zinc-700">
-                Định mức (giờ / tuần)
+                Ngày / tuần
               </label>
-              <input
-                type="number"
-                min={4}
-                max={60}
-                value={targetHours}
-                onChange={(e) => setTargetHours(Number(e.target.value))}
-                required
-                className="font-mono-tabular mt-1.5 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-[#1F4B38] focus:outline-none"
-              />
+              <select
+                value={daysPerWeek}
+                onChange={(e) => setDaysPerWeek(Number(e.target.value))}
+                className="mt-1.5 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-900 focus:border-[#1F4B38] focus:outline-none"
+              >
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                  <option key={d} value={d}>
+                    {d} ngày / tuần
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -179,6 +187,19 @@ export const StaffModal: React.FC<StaffModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-zinc-700">
+              Ghi chú (tùy chọn)
+            </label>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={2}
+              placeholder="Ví dụ: Nghỉ cố định T6, ưu tiên ca sáng..."
+              className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+            />
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">

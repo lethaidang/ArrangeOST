@@ -1,12 +1,10 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { Plus } from 'lucide-react';
-import type { DayColumn, Employee, ShiftEntry } from '../types/schedule';
-import { ROLE_CONFIGS, formatHoursComma, getShiftDurationHours } from '../utils/shiftUtils';
+import type { Employee } from '../types/schedule';
+import { ROLE_CONFIGS } from '../utils/shiftUtils';
 
 interface StaffTabProps {
   employees: Employee[];
-  days: DayColumn[];
-  shifts: ShiftEntry[];
   onAddStaff: () => void;
   onEditStaff: (employee: Employee) => void;
   onDeleteStaff: (employee: Employee) => void;
@@ -14,29 +12,10 @@ interface StaffTabProps {
 
 export const StaffTab: React.FC<StaffTabProps> = ({
   employees,
-  days,
-  shifts,
   onAddStaff,
   onEditStaff,
   onDeleteStaff,
 }) => {
-  const weekDateSet = useMemo(() => new Set(days.map((d) => d.dateStr)), [days]);
-
-  const weeklyHoursByEmployee = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const emp of employees) {
-      totals.set(emp.id, 0);
-    }
-    for (const shift of shifts) {
-      if (!weekDateSet.has(shift.date) || shift.role === 'OFF') continue;
-      totals.set(
-        shift.employeeId,
-        (totals.get(shift.employeeId) ?? 0) + getShiftDurationHours(shift)
-      );
-    }
-    return totals;
-  }, [employees, shifts, weekDateSet]);
-
   return (
     <div className="space-y-4">
       {/* Top Banner Card matching Screenshot 3 */}
@@ -46,7 +25,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
             Danh sách &amp; Chuyên môn nhân sự F&amp;B
           </h2>
           <p className="mt-1 text-xs text-zinc-500">
-            Quản lý loại hợp đồng (FT/PT), định mức giờ/tuần và các vị trí đảm nhận (Host, Cashier, Booking, Shift leader, Training, Server).
+            Quản lý loại hợp đồng (FT/PT), số ngày làm/tuần, ghi chú và các vị trí đảm nhận (Server, Host, Cashier, Shift leader, BKT, Dọn bàn, BKT đặt shipper, Training).
           </p>
         </div>
 
@@ -60,22 +39,18 @@ export const StaffTab: React.FC<StaffTabProps> = ({
         </button>
       </div>
 
-      {/* Staff Roster Table matching Screenshot 3 */}
+      {/* Staff Roster Table */}
       <div className="overflow-x-auto rounded-xl border border-[#E7E5DE] bg-white">
-        <table className="w-full min-w-[880px] border-collapse text-left">
+        <table className="w-full min-w-[820px] border-collapse text-left">
           <thead>
             <tr className="border-b border-[#E7E5DE] bg-[#FBFBF9]">
               <th className="px-5 py-3.5 text-xs font-semibold text-zinc-700">Họ và tên</th>
               <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">Hợp đồng</th>
+              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">Ngày / tuần</th>
               <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">
                 Vị trí chuyên môn
               </th>
-              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">
-                Định mức tuần
-              </th>
-              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">
-                Giờ đã xếp tuần này
-              </th>
+              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">Ghi chú</th>
               <th className="px-5 py-3.5 text-right text-xs font-semibold text-zinc-700">
                 Thao tác
               </th>
@@ -84,8 +59,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
 
           <tbody className="divide-y divide-[#EEEDE8]">
             {employees.map((emp) => {
-              const scheduledHours = weeklyHoursByEmployee.get(emp.id) ?? 0;
-
+              const daysCount = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
               return (
                 <tr key={emp.id} className="transition-colors hover:bg-[#FAF9F6]">
                   <td className="px-5 py-3.5 text-xs font-bold uppercase tracking-tight text-zinc-900">
@@ -101,6 +75,12 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                       }`}
                     >
                       {emp.contractType}
+                    </span>
+                  </td>
+
+                  <td className="px-4 py-3.5">
+                    <span className="font-mono-tabular whitespace-nowrap text-xs font-medium text-zinc-700">
+                      {daysCount} ngày / tuần
                     </span>
                   </td>
 
@@ -122,12 +102,12 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                     </div>
                   </td>
 
-                  <td className="font-mono-tabular px-4 py-3.5 text-xs text-zinc-700">
-                    {emp.targetHours} giờ / tuần
-                  </td>
-
-                  <td className="font-mono-tabular px-4 py-3.5 text-xs font-bold text-zinc-900">
-                    {formatHoursComma(scheduledHours, 1)} giờ
+                  <td className="max-w-[240px] px-4 py-3.5">
+                    {emp.note ? (
+                      <span className="text-xs italic text-zinc-600">{emp.note}</span>
+                    ) : (
+                      <span className="text-xs text-zinc-400">—</span>
+                    )}
                   </td>
 
                   <td className="px-5 py-3.5 text-right">

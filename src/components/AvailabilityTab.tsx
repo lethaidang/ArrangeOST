@@ -37,11 +37,13 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   const [modalAvailable, setModalAvailable] = useState<boolean>(true);
   const [modalStart, setModalStart] = useState<string>('06:00');
   const [modalEnd, setModalEnd] = useState<string>('14:00');
+  const [modalNote, setModalNote] = useState<string>('');
 
   const openEditor = (employee: Employee, day: DayColumn) => {
     const key = `${employee.id}_${day.dateStr}`;
     const existing = availability[key];
     setEditingCell({ employee, day });
+    setModalNote(existing?.note ?? '');
     if (existing && existing.available) {
       setModalAvailable(true);
       const validStart = STANDARD_HOUR_BOUNDARIES.includes(existing.startTime)
@@ -70,6 +72,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
       available: modalAvailable,
       startTime: modalAvailable ? modalStart : '00:00',
       endTime: modalAvailable ? modalEnd : '00:00',
+      note: modalNote.trim() || undefined,
     });
     setEditingCell(null);
   };
@@ -151,13 +154,21 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditor(emp, day)}
-                          className={`w-full rounded-lg border px-2.5 py-2 text-center text-xs font-semibold transition-colors whitespace-nowrap ${
+                          title={entry?.note || undefined}
+                          className={`w-full rounded-lg border px-2.5 py-2 text-center text-xs font-semibold transition-colors ${
                             isAvail
-                              ? 'font-mono-tabular border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
+                              ? 'border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
                               : 'border-transparent bg-[#ECECEB] text-zinc-500 hover:bg-[#E2E2E0]'
                           }`}
                         >
-                          {isAvail ? `${entry.startTime}–${entry.endTime}` : 'Bận / OFF'}
+                          <div className={isAvail ? 'font-mono-tabular whitespace-nowrap' : 'whitespace-nowrap'}>
+                            {isAvail ? `${entry.startTime}–${entry.endTime}` : 'Bận / OFF'}
+                          </div>
+                          {entry?.note && (
+                            <div className="mt-0.5 truncate text-[10px] font-normal italic opacity-80">
+                              {entry.note}
+                            </div>
+                          )}
                         </button>
                       </td>
                     );
@@ -302,6 +313,19 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   </div>
                 </>
               )}
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700">
+                  Ghi chú thời gian làm (tùy chọn)
+                </label>
+                <textarea
+                  rows={2}
+                  value={modalNote}
+                  onChange={(e) => setModalNote(e.target.value)}
+                  placeholder="Ví dụ: Có thể nhận thêm ca tối, bận học buổi sáng..."
+                  className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+                />
+              </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">
                 <button

@@ -23,6 +23,8 @@ interface ShiftModalProps {
       startTime: string;
       endTime: string;
       isManual: boolean;
+      isOverBudget?: boolean;
+      note?: string;
     },
     targetShiftId: string | null
   ) => void;
@@ -67,6 +69,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   const [isManual, setIsManual] = useState<boolean>(
     editingShift ? editingShift.isManual : true
   );
+  const [isOverBudget, setIsOverBudget] = useState<boolean>(
+    Boolean(editingShift?.isOverBudget)
+  );
+  const [note, setNote] = useState<string>(editingShift?.note ?? '');
 
   const selectExistingShift = (shift: ShiftEntry) => {
     setSelectedShiftId(shift.id);
@@ -81,6 +87,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       setEndTime(normalized.endTime);
     }
     setIsManual(shift.isManual);
+    setIsOverBudget(Boolean(shift.isOverBudget));
+    setNote(shift.note ?? '');
   };
 
   const switchToNewShift = () => {
@@ -90,6 +98,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     setStartTime('14:00');
     setEndTime('22:00');
     setIsManual(true);
+    setIsOverBudget(false);
+    setNote('');
   };
 
   const previewDuration = useMemo(
@@ -129,6 +139,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         startTime: role === 'OFF' ? '00:00' : startTime,
         endTime: role === 'OFF' ? '00:00' : endTime,
         isManual,
+        isOverBudget: role === 'OFF' ? false : isOverBudget,
+        note: note.trim() || undefined,
       },
       selectedShiftId
     );
@@ -203,7 +215,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label className="block text-xs font-semibold text-zinc-800">Vị trí đảm nhận</label>
-            <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4">
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
               {ROLE_ORDER.map((roleKey) => {
                 const cfg = ROLE_CONFIGS[roleKey];
                 const isSelected = role === roleKey;
@@ -216,7 +228,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                       if (roleKey === 'Cashier' && !subLabel) setSubLabel('Cashier dining');
                       else if (roleKey !== 'Cashier' && subLabel === 'Cashier dining') setSubLabel('');
                     }}
-                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition-all whitespace-nowrap ${
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition-all ${
                       isSelected
                         ? 'border-[#1F4B38] bg-[#F2FBF7] text-[#145339] ring-2 ring-[#1F4B38]/15'
                         : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
@@ -286,20 +298,47 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             </>
           )}
 
-          <div className="flex items-center justify-between rounded-lg bg-[#FAF9F6] px-3.5 py-2.5 text-xs">
-            <label className="flex cursor-pointer items-center gap-2 font-medium text-zinc-800">
-              <input
-                type="checkbox"
-                checked={isManual}
-                onChange={(e) => setIsManual(e.target.checked)}
-                className="h-4 w-4 rounded border-zinc-300 text-[#1F4B38] focus:ring-[#1F4B38]"
-              />
-              <span>Giữ (khóa khi bấm Xếp ca tự động)</span>
+          <div>
+            <label className="block text-xs font-semibold text-zinc-700">
+              Ghi chú (tùy chọn)
             </label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Ví dụ: Hỗ trợ bàn VIP, xin về sớm 15 phút, nghỉ có phép..."
+              className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-2 rounded-lg bg-[#FAF9F6] px-3.5 py-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-zinc-800">
+                <input
+                  type="checkbox"
+                  checked={isManual}
+                  onChange={(e) => setIsManual(e.target.checked)}
+                  className="h-4 w-4 rounded border-zinc-300 text-[#1F4B38] focus:ring-[#1F4B38]"
+                />
+                <span>Giữ (khóa khi bấm Xếp ca tự động)</span>
+              </label>
+              {role !== 'OFF' && (
+                <span className="font-mono-tabular font-semibold text-zinc-900">
+                  {formatHoursComma(previewDuration, 1)} h
+                </span>
+              )}
+            </div>
+
             {role !== 'OFF' && (
-              <span className="font-mono-tabular font-semibold text-zinc-900">
-                {formatHoursComma(previewDuration, 1)} h
-              </span>
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-800">
+                <input
+                  type="checkbox"
+                  checked={isOverBudget}
+                  onChange={(e) => setIsOverBudget(e.target.checked)}
+                  className="h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-700"
+                />
+                <span>Dư định biên (máy xếp để đủ ngày công)</span>
+              </label>
             )}
           </div>
 

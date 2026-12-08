@@ -79,15 +79,15 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Action Card matching Screenshot 2 */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#E7E5DE] bg-white p-5 sm:flex-row sm:items-center">
+      {/* Top Action Card */}
+      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#B8D2D6] bg-white p-5 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-base font-bold text-zinc-900">
+          <h2 className="text-base font-bold text-[#0F2C30]">
             Bảng đăng ký khung giờ rảnh của nhân sự
           </h2>
-          <p className="mt-1 text-xs leading-relaxed text-zinc-500">
+          <p className="mt-1 text-sm leading-relaxed text-[#274D54]">
             Chọn nhanh theo 6 khung giờ làm chuẩn (06–10h, 10–14h, 18–22h, 06–14h, 10–18h, 14–22h). Thuật toán{' '}
-            <strong className="font-semibold text-zinc-700">Xếp ca</strong> sẽ tự động đối chiếu giờ rảnh và kỹ năng của từng bạn.
+            <strong className="font-bold text-[#0F2C30]">Xếp ca</strong> sẽ tự động đối chiếu giờ rảnh và kỹ năng của từng bạn.
           </p>
         </div>
 
@@ -95,32 +95,32 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
           <button
             type="button"
             onClick={onFillSampleAvailability}
-            className="rounded-lg border border-[#DEDCD4] bg-white px-4 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap"
+            className="rounded-lg border border-[#A6C9CE] bg-white px-4 py-2 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB] whitespace-nowrap"
           >
             Điền rảnh mẫu cho tất cả
           </button>
           <button
             type="button"
             onClick={onSaveAndRunSchedule}
-            className="rounded-lg bg-[#1F4B38] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#173A2B] whitespace-nowrap"
+            className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] whitespace-nowrap"
           >
             Lưu &amp; Chạy Xếp ca ngay
           </button>
         </div>
       </div>
 
-      {/* Matrix Table matching Screenshot 2 */}
-      <div className="overflow-x-auto rounded-xl border border-[#E7E5DE] bg-white">
+      {/* Matrix Table */}
+      <div className="overflow-x-auto rounded-xl border border-[#B8D2D6] bg-white">
         <table className="w-full min-w-[1040px] border-collapse text-left">
           <thead>
-            <tr className="border-b border-[#E7E5DE] bg-[#FBFBF9]">
-              <th className="w-[190px] border-r border-[#EEEDE8] px-4 py-3 text-xs font-semibold text-zinc-700">
+            <tr className="border-b border-[#B8D2D6] bg-[#E8F4F7]">
+              <th className="w-[196px] border-r border-[#C8DFE3] px-4 py-3 text-xs font-bold text-[#0F2C30]">
                 Nhân sự
               </th>
               {days.map((day) => (
                 <th
                   key={day.dateStr}
-                  className="font-mono-tabular min-w-[125px] border-r border-[#EEEDE8] px-3 py-3 text-left text-xs font-bold text-zinc-800 last:border-r-0"
+                  className="font-mono-tabular min-w-[125px] border-r border-[#C8DFE3] px-3 py-3 text-left text-xs font-bold text-[#0F2C30] last:border-r-0"
                 >
                   {day.dayShort} {day.displayDate}
                 </th>
@@ -128,16 +128,16 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-[#EEEDE8]">
+          <tbody className="divide-y divide-[#D6E7EA]">
             {employees.map((emp) => {
               const skillsSummary = emp.skills.filter((s) => s !== 'OFF').join('/');
               return (
-                <tr key={emp.id} className="transition-colors hover:bg-[#FAF9F6]">
-                  <td className="border-r border-[#EEEDE8] px-4 py-3 align-middle">
-                    <div className="text-xs font-bold uppercase tracking-tight text-zinc-900">
+                <tr key={emp.id} className="transition-colors hover:bg-[#F5FAFB]">
+                  <td className="border-r border-[#C8DFE3] px-4 py-3 align-middle">
+                    <div className="text-[13px] font-bold uppercase tracking-tight text-[#0F2C30]">
                       {emp.name}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                    <div className="mt-0.5 text-xs font-medium text-[#274D54]">
                       {emp.contractType} · {skillsSummary || 'Chưa gắn vị trí'}
                     </div>
                   </td>
@@ -149,23 +149,23 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                     return (
                       <td
                         key={day.dateStr}
-                        className="border-r border-[#EEEDE8] px-2.5 py-2.5 align-middle last:border-r-0"
+                        className="border-r border-[#C8DFE3] px-2.5 py-2.5 align-middle last:border-r-0"
                       >
                         <button
                           type="button"
                           onClick={() => openEditor(emp, day)}
                           title={entry?.note || undefined}
-                          className={`w-full rounded-lg border px-2.5 py-2 text-center text-xs font-semibold transition-colors ${
+                          className={`w-full rounded-lg px-2.5 py-2 text-center text-xs transition-colors ${
                             isAvail
-                              ? 'border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
-                              : 'border-transparent bg-[#ECECEB] text-zinc-500 hover:bg-[#E2E2E0]'
+                              ? 'border-2 border-[#2CB1BF] bg-[#D1F2F5] font-bold text-[#0A3F46] hover:bg-[#BFEAED]'
+                              : 'border border-[#B5CBD0] bg-[#E1ECEE] font-semibold text-[#274D54] hover:bg-[#D4E2E5]'
                           }`}
                         >
                           <div className={isAvail ? 'font-mono-tabular whitespace-nowrap' : 'whitespace-nowrap'}>
                             {isAvail ? `${entry.startTime}–${entry.endTime}` : 'Bận / OFF'}
                           </div>
                           {entry?.note && (
-                            <div className="mt-0.5 truncate text-[10px] font-normal italic opacity-80">
+                            <div className="mt-0.5 truncate text-[11px] font-medium italic">
                               {entry.note}
                             </div>
                           )}
@@ -183,28 +183,28 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
       {/* Availability Edit Modal */}
       {editingCell && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/45 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A3F46]/45 p-4"
           onClick={() => setEditingCell(null)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="w-full max-w-md rounded-xl border border-[#E7E5DE] bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-xl border border-[#B8D2D6] bg-white p-6 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-zinc-100 pb-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[#D6E7EA] pb-4">
               <div>
-                <h3 className="text-base font-bold text-zinc-900">
+                <h3 className="text-base font-bold text-[#0F4C54]">
                   Đăng ký giờ rảnh
                 </h3>
-                <p className="mt-0.5 text-xs text-zinc-500">
+                <p className="mt-0.5 text-xs font-semibold text-[#274D54]">
                   {editingCell.employee.name} · {editingCell.day.dayFull} ({editingCell.day.displayDate})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingCell(null)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                className="rounded-lg p-1 text-[#274D54] hover:bg-[#F3FAFB] hover:text-[#0F2C30]"
                 aria-label="Đóng"
               >
                 <X className="h-4 w-4" />
@@ -216,10 +216,10 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setModalAvailable(true)}
-                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
                     modalAvailable
-                      ? 'border-[#1F4B38] bg-[#F2FBF7] text-[#145339]'
-                      : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
+                      ? 'border-2 border-[#0F4C54] bg-[#D1F2F5] text-[#0A3F46]'
+                      : 'border-[#A6C9CE] bg-white text-[#274D54] hover:bg-[#F3FAFB]'
                   }`}
                 >
                   Có thể đi làm (Rảnh)
@@ -227,10 +227,10 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setModalAvailable(false)}
-                  className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
                     !modalAvailable
-                      ? 'border-zinc-700 bg-zinc-800 text-white'
-                      : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
+                      ? 'border-[#33464B] bg-[#4A6268] text-white'
+                      : 'border-[#A6C9CE] bg-white text-[#274D54] hover:bg-[#F3FAFB]'
                   }`}
                 >
                   Bận / OFF
@@ -240,7 +240,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
               {modalAvailable && (
                 <>
                   <div>
-                    <span className="block text-xs font-semibold text-zinc-700">
+                    <span className="block text-xs font-bold text-[#0F2C30]">
                       Chọn nhanh khung giờ làm
                     </span>
                     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -255,10 +255,10 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                               setModalStart(preset.startTime);
                               setModalEnd(preset.endTime);
                             }}
-                            className={`font-mono-tabular rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            className={`font-mono-tabular rounded-md border px-2.5 py-1.5 text-xs font-bold transition-colors ${
                               active
-                                ? 'border-zinc-900 bg-zinc-900 text-white'
-                                : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+                                ? 'border-[#0F4C54] bg-[#0F4C54] text-white'
+                                : 'border-[#A6C9CE] bg-[#F3FAFB] text-[#0F2C30] hover:bg-[#D1F2F5]'
                             }`}
                           >
                             {preset.label}
@@ -270,7 +270,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-zinc-700">
+                      <label className="block text-xs font-bold text-[#0F2C30]">
                         Rảnh từ
                       </label>
                       <select
@@ -285,7 +285,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                             }
                           }
                         }}
-                        className="font-mono-tabular mt-1.5 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-[#1F4B38] focus:outline-none"
+                        className="font-mono-tabular mt-1.5 w-full rounded-lg border border-[#8FBAC0] bg-white px-3 py-2 text-sm font-semibold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none"
                       >
                         {STANDARD_HOUR_BOUNDARIES.slice(0, -1).map((t) => (
                           <option key={t} value={t}>
@@ -295,13 +295,13 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-zinc-700">
+                      <label className="block text-xs font-bold text-[#0F2C30]">
                         Đến
                       </label>
                       <select
                         value={modalEnd}
                         onChange={(e) => setModalEnd(e.target.value)}
-                        className="font-mono-tabular mt-1.5 w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-[#1F4B38] focus:outline-none"
+                        className="font-mono-tabular mt-1.5 w-full rounded-lg border border-[#8FBAC0] bg-white px-3 py-2 text-sm font-semibold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none"
                       >
                         {STANDARD_HOUR_BOUNDARIES.filter((t) => t > modalStart).map((t) => (
                           <option key={t} value={t}>
@@ -315,7 +315,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-zinc-700">
+                <label className="block text-xs font-bold text-[#0F2C30]">
                   Ghi chú thời gian làm (tùy chọn)
                 </label>
                 <textarea
@@ -323,21 +323,21 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   value={modalNote}
                   onChange={(e) => setModalNote(e.target.value)}
                   placeholder="Ví dụ: Có thể nhận thêm ca tối, bận học buổi sáng..."
-                  className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+                  className="mt-1.5 w-full resize-none rounded-lg border border-[#8FBAC0] px-3 py-2 text-sm font-medium text-[#0F2C30] placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:outline-none"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">
+              <div className="flex items-center justify-end gap-2 border-t border-[#D6E7EA] pt-4">
                 <button
                   type="button"
                   onClick={() => setEditingCell(null)}
-                  className="rounded-lg border border-zinc-200 bg-white px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+                  className="rounded-lg border border-[#A6C9CE] bg-white px-4 py-2 text-xs font-bold text-[#0F2C30] hover:bg-[#F3FAFB]"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-[#1F4B38] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173A2B]"
+                  className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white hover:bg-[#093338]"
                 >
                   Lưu khung giờ
                 </button>

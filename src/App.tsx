@@ -264,62 +264,69 @@ export const App: React.FC = () => {
     }
   };
 
-  // Shift CRUD
-  const handleSaveShift = (
-    data: {
+  // Shift CRUD (supports OFF cả ngày, multi-slot khung giờ, and multi-day apply)
+  const handleSaveDayShifts = (params: {
+    employeeId: string;
+    targetDates: string[];
+    isOff: boolean;
+    slots: Array<{
       role: ShiftRole;
       subLabel?: string;
       startTime: string;
       endTime: string;
-      isManual: boolean;
       isOverBudget?: boolean;
-      note?: string;
-    },
-    targetShiftId: string | null
-  ) => {
-    if (!shiftModalState) return;
-    const { employee, day } = shiftModalState;
+    }>;
+    note?: string;
+  }) => {
+    const targetDateSet = new Set(params.targetDates);
 
-    if (targetShiftId) {
-      setShifts((prev) =>
-        prev.map((s) =>
-          s.id === targetShiftId
-            ? {
-                ...s,
-                role: data.role,
-                subLabel: data.subLabel,
-                startTime: data.startTime,
-                endTime: data.endTime,
-                isManual: data.isManual,
-                isOverBudget: data.isOverBudget,
-                note: data.note,
-              }
-            : s
-        )
+    setShifts((prev) => {
+      const remaining = prev.filter(
+        (s) => !(s.employeeId === params.employeeId && targetDateSet.has(s.date))
       );
-    } else {
-      setShifts((prev) => [
-        ...prev,
-        {
-          id: createId('sh'),
-          employeeId: employee.id,
-          date: day.dateStr,
-          role: data.role,
-          subLabel: data.subLabel,
-          startTime: data.startTime,
-          endTime: data.endTime,
-          isManual: data.isManual,
-          isOverBudget: data.isOverBudget,
-          note: data.note,
-        },
-      ]);
-    }
+
+      const added: ShiftEntry[] = [];
+      for (const dateStr of params.targetDates) {
+        if (params.isOff) {
+          added.push({
+            id: createId('sh'),
+            employeeId: params.employeeId,
+            date: dateStr,
+            role: 'OFF',
+            startTime: '00:00',
+            endTime: '00:00',
+            isManual: true,
+            note: params.note,
+          });
+        } else {
+          params.slots.forEach((slot, idx) => {
+            added.push({
+              id: createId('sh'),
+              employeeId: params.employeeId,
+              date: dateStr,
+              role: slot.role,
+              subLabel: slot.subLabel,
+              startTime: slot.startTime,
+              endTime: slot.endTime,
+              isManual: true,
+              isOverBudget: slot.isOverBudget,
+              note: idx === 0 ? params.note : undefined,
+            });
+          });
+        }
+      }
+
+      return [...remaining, ...added];
+    });
+
     setHasUnsavedChanges(true);
     setShiftModalState(null);
   };
 
-  const handleDeleteShift = (shiftId: string) => {
-    setShifts((prev) => prev.filter((s) => s.id !== shiftId));
+  const handleDeleteDayShifts = (employeeId: string, dateStr: string) => {
+    setShifts((prev) =>
+      prev.filter((s) => !(s.employeeId === employeeId && s.date === dateStr))
+    );
     setHasUnsavedChanges(true);
     setShiftModalState(null);
   };
@@ -497,44 +504,44 @@ export const App: React.FC = () => {
   }, [shiftModalState, shifts]);
 
   return (
-    <div className="min-h-screen bg-[#F7F6F2] text-zinc-900">
+    <div className="min-h-screen bg-[#F0F8FB] text-[#0F2C30]">
       {/* Top Utility Strip */}
-      <div className="no-print border-b border-[#E8E6DF] bg-[#F3F1EC]">
+      <div className="no-print border-b border-[#B8D2D6] bg-[#E8F4F7]">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-2 text-xs sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 font-semibold text-zinc-800">
-              <span className="h-2 w-2 rounded-full bg-[#1F4B38]" />
+            <div className="flex items-center gap-2 font-bold text-[#0F2C30]">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#0F4C54]" />
               <span>FOH Operations · Xếp ca</span>
             </div>
-            <span className="text-zinc-300">|</span>
+            <span className="text-[#9AC0C6]">|</span>
             <button
               type="button"
               onClick={() => setConfirmState({ type: 'restoreSample' })}
-              className="text-zinc-600 underline decoration-zinc-400 underline-offset-2 transition-colors hover:text-zinc-900"
+              className="font-semibold text-[#274D54] underline decoration-[#135B64]/60 underline-offset-2 transition-colors hover:text-[#0F4C54]"
             >
               Khôi phục dữ liệu mẫu
             </button>
           </div>
 
-          <div className="flex items-center gap-3 text-zinc-600">
+          <div className="flex items-center gap-3 font-medium text-[#274D54]">
             {hasUnsavedChanges ? (
               <>
                 <button
                   type="button"
                   onClick={handleRevertToSaved}
-                  className="text-zinc-500 underline decoration-zinc-400 underline-offset-2 transition-colors hover:text-zinc-900"
+                  className="font-semibold text-[#274D54] underline decoration-[#135B64]/60 underline-offset-2 transition-colors hover:text-[#0F4C54]"
                 >
                   Hoàn tác bản đã lưu
                 </button>
-                <div className="flex items-center gap-1.5 font-medium text-amber-700">
+                <div className="flex items-center gap-1.5 font-bold text-[#8F2D06]">
                   <span>Có lịch mới chưa lưu</span>
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#D9531E]" />
                 </div>
               </>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 font-semibold text-[#0C4148]">
                 <span>Đã lưu cố định ({savedAt})</span>
-                <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
+                <span className="h-2.5 w-2.5 rounded-full bg-[#19ABB5]" />
               </div>
             )}
           </div>
@@ -548,11 +555,11 @@ export const App: React.FC = () => {
           <div>
             <div className="flex flex-wrap items-center gap-3">
               {/* < Tuần > Pill */}
-              <div className="no-print inline-flex items-center rounded-full border border-[#DEDCD4] bg-white px-1 py-0.5 shadow-2xs">
+              <div className="no-print inline-flex items-center rounded-full border border-[#A6C9CE] bg-white px-1 py-0.5 shadow-2xs">
                 <button
                   type="button"
                   onClick={() => setCurrentMonday((m) => addDays(m, -7))}
-                  className="rounded-full p-1 text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                  className="rounded-full p-1 text-[#274D54] transition-colors hover:bg-[#EAF8F8] hover:text-[#0F4C54]"
                   aria-label="Tuần trước"
                 >
                   <ChevronLeft className="h-4 w-4" />
@@ -560,27 +567,27 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setCurrentMonday(SAMPLE_WEEK_MONDAY)}
-                  className="px-2.5 py-0.5 text-xs font-semibold text-zinc-700 hover:text-zinc-900"
+                  className="px-2.5 py-0.5 text-xs font-bold text-[#0F2C30] hover:text-[#0F4C54]"
                 >
                   Tuần
                 </button>
                 <button
                   type="button"
                   onClick={() => setCurrentMonday((m) => addDays(m, 7))}
-                  className="rounded-full p-1 text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                  className="rounded-full p-1 text-[#274D54] transition-colors hover:bg-[#EAF8F8] hover:text-[#0F4C54]"
                   aria-label="Tuần sau"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
 
-              <h1 className="font-mono-tabular text-2xl font-bold tracking-tight text-zinc-900 sm:text-[26px]">
+              <h1 className="font-mono-tabular text-2xl font-bold tracking-tight text-[#0F4C54] sm:text-[26px]">
                 Xếp ca {weekRangeLabel}
               </h1>
             </div>
 
-            <p className="mt-2 max-w-2xl text-xs leading-relaxed text-zinc-600">
-              Nhân sự đăng ký giờ rảnh ở tab <strong className="font-semibold text-zinc-800">Đăng ký rảnh</strong>. Quản lý bấm <strong className="font-semibold text-zinc-800">Xếp ca</strong> để máy xếp theo 6 khung giờ chuẩn (06–10h, 10–14h, 18–22h, 06–14h, 10–18h, 14–22h), rồi chỉnh tay và sao chép sang bảng FOH.
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#274D54]">
+              Nhân sự đăng ký giờ rảnh ở tab <strong className="font-bold text-[#0F2C30]">Đăng ký rảnh</strong>. Quản lý bấm <strong className="font-bold text-[#0F2C30]">Xếp ca</strong> để máy xếp theo 6 khung giờ chuẩn (06–10h, 10–14h, 18–22h, 06–14h, 10–18h, 14–22h), rồi chỉnh tay và sao chép sang bảng FOH.
             </p>
           </div>
 
@@ -589,25 +596,25 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setToastMessage('Trạng thái đồng bộ dữ liệu cục bộ đang bật với team.')}
-              className="inline-flex items-center gap-2 rounded-full border border-[#DEDCD4] bg-white px-3.5 py-2 text-xs font-semibold text-[#166534] transition-colors hover:bg-zinc-50 whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-full border border-[#72B6BE] bg-[#E3F5F7] px-3.5 py-2 text-xs font-bold text-[#0C4148] transition-colors hover:bg-[#D2EFF2] whitespace-nowrap"
             >
-              <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[#19ABB5]" />
               Đã đồng bộ với team
             </button>
 
             <button
               type="button"
               onClick={() => setStaffModalState({ open: true, editingEmployee: null })}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#DEDCD4] bg-white px-4 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#A6C9CE] bg-white px-4 py-2 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB] whitespace-nowrap"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 text-[#0F4C54]" />
               Thêm người
             </button>
 
             <button
               type="button"
               onClick={handleRunAutoSchedule}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1F4B38] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#173A2B] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] whitespace-nowrap"
             >
               <Zap className="h-3.5 w-3.5" />
               Xếp ca
@@ -616,16 +623,16 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={handleCopyToFoh}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#DEDCD4] bg-white px-4 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#A6C9CE] bg-white px-4 py-2 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB] whitespace-nowrap"
             >
-              <ClipboardCopy className="h-3.5 w-3.5 text-zinc-600" />
+              <ClipboardCopy className="h-3.5 w-3.5 text-[#274D54]" />
               Sao chép sang bảng FOH
             </button>
           </div>
         </header>
 
         {/* Tabs Navigation */}
-        <nav className="no-print mt-5 flex items-center justify-between border-b border-[#E5E3DC]">
+        <nav className="no-print mt-5 flex items-center justify-between border-b border-[#B8D2D6]">
           <div className="flex items-center gap-6">
             {(
               [
@@ -640,10 +647,10 @@ export const App: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`border-b-2 pb-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+                  className={`border-b-2 pb-2.5 text-sm transition-colors whitespace-nowrap ${
                     isActive
-                      ? 'border-zinc-900 text-zinc-900'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-800'
+                      ? 'border-[#0F4C54] font-bold text-[#0F4C54]'
+                      : 'border-transparent font-semibold text-[#274D54] hover:text-[#0F2C30]'
                   }`}
                 >
                   {tab.label}
@@ -653,7 +660,7 @@ export const App: React.FC = () => {
           </div>
 
           {toastMessage && (
-            <span className="pb-2 text-xs font-semibold text-[#1F4B38]">{toastMessage}</span>
+            <span className="pb-2 text-xs font-bold text-[#0F4C54]">{toastMessage}</span>
           )}
         </nav>
 
@@ -662,8 +669,8 @@ export const App: React.FC = () => {
           {activeTab === 'schedule' && (
             <div className="space-y-3.5">
               {/* Role Filter Bar + Dư định biên row + nút Lưu dưới chữ OFF thục lề sang phải */}
-              <div className="no-print space-y-2">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+              <div className="no-print space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {ROLE_ORDER.map((roleKey) => {
                     const cfg = ROLE_CONFIGS[roleKey];
                     const isSelected = activeRoleFilter === roleKey;
@@ -677,14 +684,14 @@ export const App: React.FC = () => {
                               setActiveOverBudgetFilter(false);
                               setActiveRoleFilter((prev) => (prev === roleKey ? null : roleKey));
                             }}
-                            className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                            className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs transition-all whitespace-nowrap ${
                               isSelected
-                                ? 'border border-zinc-900 bg-white font-semibold text-zinc-900 shadow-2xs'
-                                : 'border border-transparent text-zinc-700 hover:bg-white/70'
+                                ? 'border-2 border-[#0F4C54] bg-white font-bold text-[#0F4C54] shadow-xs'
+                                : 'border border-[#C8DFE3] bg-white/80 font-semibold text-[#0F2C30] hover:border-[#8ABAC0] hover:bg-white'
                             }`}
                           >
                             <span
-                              className="h-3.5 w-3.5 shrink-0 rounded-[4px] border border-zinc-300/90"
+                              className="h-4 w-4 shrink-0 rounded-[4px] border border-[#0F2C30]/35 shadow-2xs"
                               style={{ backgroundColor: cfg.swatchColor }}
                             />
                             <span>{cfg.filterLabel}</span>
@@ -698,10 +705,10 @@ export const App: React.FC = () => {
                                 ? 'Bấm Lưu để cố định toàn bộ lịch mới'
                                 : `Đã lưu cố định lúc ${savedAt}`
                             }
-                            className={`hidden md:inline-flex md:absolute md:top-full md:left-5 md:mt-2 z-10 items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                            className={`hidden md:inline-flex md:absolute md:top-full md:left-5 md:mt-2 z-10 items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                               hasUnsavedChanges
-                                ? 'border-[#1F4B38] bg-[#1F4B38] text-white shadow-xs hover:bg-[#173A2B]'
-                                : 'border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
+                                ? 'border-[#0F4C54] bg-[#0F4C54] text-white shadow-xs hover:bg-[#093338]'
+                                : 'border-[#72B6BE] bg-[#E3F5F7] text-[#0C4148] hover:bg-[#D2EFF2]'
                             }`}
                           >
                             {hasUnsavedChanges ? (
@@ -723,14 +730,14 @@ export const App: React.FC = () => {
                           setActiveOverBudgetFilter(false);
                           setActiveRoleFilter((prev) => (prev === roleKey ? null : roleKey));
                         }}
-                        className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs transition-all whitespace-nowrap ${
                           isSelected
-                            ? 'border border-zinc-900 bg-white font-semibold text-zinc-900 shadow-2xs'
-                            : 'border border-transparent text-zinc-700 hover:bg-white/70'
+                            ? 'border-2 border-[#0F4C54] bg-white font-bold text-[#0F4C54] shadow-xs'
+                            : 'border border-[#C8DFE3] bg-white/80 font-semibold text-[#0F2C30] hover:border-[#8ABAC0] hover:bg-white'
                         }`}
                       >
                         <span
-                          className="h-3.5 w-3.5 shrink-0 rounded-[4px] border border-zinc-300/90"
+                          className="h-4 w-4 shrink-0 rounded-[4px] border border-[#0F2C30]/35 shadow-2xs"
                           style={{ backgroundColor: cfg.swatchColor }}
                         />
                         <span>{cfg.filterLabel}</span>
@@ -740,30 +747,30 @@ export const App: React.FC = () => {
                 </div>
 
                 {/* Second legend row: Dư định biên (máy xếp để đủ ngày công) + mobile Save fallback */}
-                <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
+                <div className="flex min-h-[30px] flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setActiveRoleFilter(null);
                       setActiveOverBudgetFilter((prev) => !prev);
                     }}
-                    className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs transition-all whitespace-nowrap ${
                       activeOverBudgetFilter
-                        ? 'border border-amber-700 bg-white font-semibold text-amber-900 shadow-2xs'
-                        : 'border border-transparent text-zinc-700 hover:bg-white/70'
+                        ? 'border-2 border-[#D9531E] bg-white font-bold text-[#8F2D06] shadow-xs'
+                        : 'border border-[#C8DFE3] bg-white/80 font-semibold text-[#0F2C30] hover:border-[#D9531E]/60 hover:bg-white'
                     }`}
                   >
-                    <span className="h-3.5 w-5 shrink-0 rounded-[4px] border-2 border-dashed border-[#B45309] bg-transparent" />
+                    <span className="h-4 w-5 shrink-0 rounded-[4px] border-2 border-dashed border-[#D9531E] bg-white" />
                     <span>Dư định biên (máy xếp để đủ ngày công)</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleSaveSchedule}
-                    className={`inline-flex md:hidden items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`inline-flex md:hidden items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                       hasUnsavedChanges
-                        ? 'border-[#1F4B38] bg-[#1F4B38] text-white shadow-xs hover:bg-[#173A2B]'
-                        : 'border-[#B9E8D3] bg-[#F2FBF7] text-[#145339] hover:bg-[#E4F7EE]'
+                        ? 'border-[#0F4C54] bg-[#0F4C54] text-white shadow-xs hover:bg-[#093338]'
+                        : 'border-[#72B6BE] bg-[#E3F5F7] text-[#0C4148] hover:bg-[#D2EFF2]'
                     }`}
                   >
                     {hasUnsavedChanges ? (
@@ -777,61 +784,61 @@ export const App: React.FC = () => {
               </div>
 
               {/* Stats Summary Strip */}
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-[#E7E5DE] bg-white px-4 py-2.5 text-xs text-zinc-700">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-[#B8D2D6] bg-white px-4 py-2.5 text-xs font-medium text-[#274D54]">
                 <div>
                   Định biên tuần:{' '}
-                  <strong className="font-mono-tabular font-bold text-zinc-900">
+                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
                     {formatHoursComma(weekStats.budgetHours, 2)} h
                   </strong>{' '}
-                  <span className="text-zinc-500">({weekStats.eventDaysCount} ngày sự kiện)</span>
+                  <span className="text-[#274D54]">({weekStats.eventDaysCount} ngày sự kiện)</span>
                 </div>
                 <div>
                   Đã phủ:{' '}
-                  <strong className="font-mono-tabular font-bold text-zinc-900">
+                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
                     {formatHoursComma(weekStats.scheduledHours, 2)} h ({weekStats.coveragePercent}%)
                   </strong>
                 </div>
                 <div>
                   Giờ xếp:{' '}
-                  <strong className="font-mono-tabular font-bold text-zinc-900">
+                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
                     {formatHoursComma(weekStats.scheduledHours, 2)} h
                   </strong>
                 </div>
                 <div>
                   Xếp lúc{' '}
-                  <strong className="font-mono-tabular font-bold text-zinc-900">
+                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
                     {lastScheduledAt}
                   </strong>
                 </div>
                 <div>
                   Chỉnh tay đã ghi:{' '}
-                  <strong className="font-mono-tabular font-bold text-zinc-900">
+                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
                     {weekStats.manualLockedCount}
                   </strong>{' '}
-                  <span className="text-zinc-500">(khóa khi máy xếp tự động)</span>
+                  <span className="text-[#274D54]">(khóa khi máy xếp tự động)</span>
                 </div>
               </div>
 
               {/* Filter & Search Row */}
               <div className="no-print flex flex-wrap items-center justify-between gap-3">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-700">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F2C30]">
                   <input
                     type="checkbox"
                     checked={hideEmptyEmployees}
                     onChange={(e) => setHideEmptyEmployees(e.target.checked)}
-                    className="h-4 w-4 rounded border-zinc-300 text-[#1F4B38] focus:ring-[#1F4B38]"
+                    className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#19ABB5]"
                   />
                   <span>Ẩn người không có ca trong tuần</span>
                 </label>
 
                 <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#274D54]" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Tìm tên nhân viên..."
-                    className="w-56 rounded-full border border-[#DEDCD4] bg-white py-1.5 pr-4 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+                    className="w-56 rounded-full border border-[#A6C9CE] bg-white py-1.5 pr-4 pl-8 text-xs font-medium text-[#0F2C30] placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:outline-none"
                   />
                 </div>
               </div>
@@ -895,10 +902,11 @@ export const App: React.FC = () => {
         <ShiftModal
           employee={shiftModalState.employee}
           day={shiftModalState.day}
+          weekDays={weekDays}
           existingShiftsInCell={existingShiftsForModalCell}
           editingShift={shiftModalState.editingShift}
-          onSave={handleSaveShift}
-          onDelete={handleDeleteShift}
+          onSaveDayShifts={handleSaveDayShifts}
+          onDeleteDayShifts={handleDeleteDayShifts}
           onClose={() => setShiftModalState(null)}
         />
       )}

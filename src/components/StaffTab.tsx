@@ -18,13 +18,13 @@ export const StaffTab: React.FC<StaffTabProps> = ({
 }) => {
   return (
     <div className="space-y-4">
-      {/* Top Banner Card matching Screenshot 3 */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#E7E5DE] bg-white p-5 sm:flex-row sm:items-center">
+      {/* Top Banner Card */}
+      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#B8D2D6] bg-white p-5 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-base font-bold text-zinc-900">
+          <h2 className="text-base font-bold text-[#0F2C30]">
             Danh sách &amp; Chuyên môn nhân sự F&amp;B
           </h2>
-          <p className="mt-1 text-xs text-zinc-500">
+          <p className="mt-1 text-sm text-[#274D54]">
             Quản lý loại hợp đồng (FT/PT), số ngày làm/tuần, ghi chú và các vị trí đảm nhận (Server, Host, Cashier, Shift leader, BKT, Dọn bàn, BKT đặt shipper, Training).
           </p>
         </div>
@@ -32,7 +32,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
         <button
           type="button"
           onClick={onAddStaff}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1F4B38] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#173A2B] whitespace-nowrap"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] whitespace-nowrap"
         >
           <Plus className="h-4 w-4" />
           Thêm nhân sự mới
@@ -40,38 +40,38 @@ export const StaffTab: React.FC<StaffTabProps> = ({
       </div>
 
       {/* Staff Roster Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#E7E5DE] bg-white">
+      <div className="overflow-x-auto rounded-xl border border-[#B8D2D6] bg-white">
         <table className="w-full min-w-[820px] border-collapse text-left">
           <thead>
-            <tr className="border-b border-[#E7E5DE] bg-[#FBFBF9]">
-              <th className="px-5 py-3.5 text-xs font-semibold text-zinc-700">Họ và tên</th>
-              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">Hợp đồng</th>
-              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">Ngày / tuần</th>
-              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">
+            <tr className="border-b border-[#B8D2D6] bg-[#E8F4F7]">
+              <th className="px-5 py-3.5 text-xs font-bold text-[#0F2C30]">Họ và tên</th>
+              <th className="px-4 py-3.5 text-xs font-bold text-[#0F2C30]">Hợp đồng</th>
+              <th className="px-4 py-3.5 text-xs font-bold text-[#0F2C30]">Ngày / tuần</th>
+              <th className="px-4 py-3.5 text-xs font-bold text-[#0F2C30]">
                 Vị trí chuyên môn
               </th>
-              <th className="px-4 py-3.5 text-xs font-semibold text-zinc-700">Ghi chú</th>
-              <th className="px-5 py-3.5 text-right text-xs font-semibold text-zinc-700">
+              <th className="px-4 py-3.5 text-xs font-bold text-[#0F2C30]">Ghi chú</th>
+              <th className="px-5 py-3.5 text-right text-xs font-bold text-[#0F2C30]">
                 Thao tác
               </th>
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-[#EEEDE8]">
+          <tbody className="divide-y divide-[#D6E7EA]">
             {employees.map((emp) => {
               const daysCount = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
               return (
-                <tr key={emp.id} className="transition-colors hover:bg-[#FAF9F6]">
-                  <td className="px-5 py-3.5 text-xs font-bold uppercase tracking-tight text-zinc-900">
+                <tr key={emp.id} className="transition-colors hover:bg-[#F5FAFB]">
+                  <td className="px-5 py-3.5 text-[13px] font-bold uppercase tracking-tight text-[#0F2C30]">
                     {emp.name}
                   </td>
 
                   <td className="px-4 py-3.5">
                     <span
-                      className={`inline-flex items-center justify-center rounded-md px-2.5 py-0.5 text-[11px] font-bold ${
+                      className={`inline-flex items-center justify-center rounded-md px-2.5 py-0.5 text-xs font-bold ${
                         emp.contractType === 'FT'
-                          ? 'bg-zinc-900 text-white'
-                          : 'border border-zinc-300 bg-white text-zinc-800'
+                          ? 'bg-[#0F4C54] text-white'
+                          : 'border border-[#7EAAB1] bg-[#EAF5F7] text-[#0F2C30]'
                       }`}
                     >
                       {emp.contractType}
@@ -79,7 +79,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                   </td>
 
                   <td className="px-4 py-3.5">
-                    <span className="font-mono-tabular whitespace-nowrap text-xs font-medium text-zinc-700">
+                    <span className="font-mono-tabular whitespace-nowrap text-xs font-bold text-[#0F2C30]">
                       {daysCount} ngày / tuần
                     </span>
                   </td>
@@ -93,7 +93,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                           return (
                             <span
                               key={skill}
-                              className={`inline-flex items-center rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${cfg.bgClass} ${cfg.textClass} ${cfg.borderClass}`}
+                              className={`inline-flex items-center rounded-md border px-2.5 py-0.5 text-xs font-bold ${cfg.bgClass} ${cfg.textClass} ${cfg.borderClass}`}
                             >
                               {cfg.label}
                             </span>
@@ -104,9 +104,9 @@ export const StaffTab: React.FC<StaffTabProps> = ({
 
                   <td className="max-w-[240px] px-4 py-3.5">
                     {emp.note ? (
-                      <span className="text-xs italic text-zinc-600">{emp.note}</span>
+                      <span className="text-xs font-medium italic text-[#274D54]">{emp.note}</span>
                     ) : (
-                      <span className="text-xs text-zinc-400">—</span>
+                      <span className="text-xs font-semibold text-[#5B7C82]">—</span>
                     )}
                   </td>
 
@@ -115,14 +115,14 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditStaff(emp)}
-                        className="rounded-lg border border-[#E2E0D8] bg-white px-3 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100"
+                        className="rounded-lg border border-[#A6C9CE] bg-white px-3 py-1 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB]"
                       >
                         Sửa
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteStaff(emp)}
-                        className="rounded-lg border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+                        className="rounded-lg border border-[#E0A899] bg-white px-3 py-1 text-xs font-bold text-[#9B1C1C] transition-colors hover:bg-[#FBECE8]"
                       >
                         Xóa
                       </button>

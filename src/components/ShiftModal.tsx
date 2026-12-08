@@ -1,50 +1,119 @@
-import React, { useState, useMemo } from 'react';
-import { X, Trash2, AlertTriangle, Plus } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Clock, Plus, X } from 'lucide-react';
 import type { DayColumn, Employee, ShiftEntry, ShiftRole } from '../types/schedule';
 import {
   ROLE_CONFIGS,
-  ROLE_ORDER,
-  SHIFT_PRESETS,
+  STANDARD_SHIFT_SLOTS,
+  createId,
   formatHoursComma,
   getShiftDurationHours,
   sortShiftsByTime,
   validateDayShifts,
 } from '../utils/shiftUtils';
 
+interface ShiftSlotDraft {
+  id: string;
+  startTime: string;
+  endTime: string;
+  role: ShiftRole;
+  subLabel?: string;
+  isOverBudget?: boolean;
+}
+
+interface PositionPillOption {
+  id: string;
+  label: string;
+  role: ShiftRole;
+  subLabel?: string;
+}
+
+const POSITION_PILL_OPTIONS: PositionPillOption[] = [
+  { id: 'Server', label: 'Server', role: 'Server' },
+  { id: 'Dọn bàn', label: 'Dọn bàn', role: 'Dọn bàn' },
+  { id: 'Expeditor', label: 'Expeditor', role: 'Server', subLabel: 'Expeditor' },
+  { id: 'Cashier dining', label: 'Cashier dining', role: 'Cashier', subLabel: 'Cashier dining' },
+  { id: 'Cashier delivery', label: 'Cashier delivery', role: 'Cashier', subLabel: 'Cashier delivery' },
+  { id: 'Host dining', label: 'Host dining', role: 'Host', subLabel: 'Host dining' },
+  { id: 'Host delivery', label: 'Host delivery', role: 'Host', subLabel: 'Host delivery' },
+  { id: 'BKT', label: 'BKT', role: 'Booking' },
+  { id: 'BKT shipper', label: 'BKT đặt shipper', role: 'BKT shipper' },
+  { id: 'Shift leader', label: 'Shift leader', role: 'Shift leader' },
+  { id: 'Supervisor', label: 'Supervisor', role: 'Shift leader', subLabel: 'Supervisor' },
+  { id: 'Chuyên môn', label: 'Chuyên môn', role: 'Training' },
+];
+
+// Derive allowed start times and allowed end times strictly from the 6 fixed STANDARD_SHIFT_SLOTS
+const ALLOWED_START_TIMES = Array.from(
+  new Set(STANDARD_SHIFT_SLOTS.map((s) => s.startTime))
+);
+
+function getAllowedEndTimes(startTime: string): string[] {
+  return STANDARD_SHIFT_SLOTS.filter((s) => s.startTime === startTime).map((s) => s.endTime);
+}
+
+function formatTimeDisplay12h(time24: string): string {
+  const [hStr, mStr] = time24.split(':');
+  const h = Number(hStr);
+  const suffix = h < 12 ? 'SA' : 'CH';
+  const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${String(h12).padStart(2, '0')}:${mStr} ${suffix}`;
+}
+
+function normalizeToStandardSlot(
+  start: string,
+  end: string
+): { startTime: string; endTime: string } {
+  const exact = STANDARD_SHIFT_SLOTS.find(
+    (s) => s.startTime === start && s.endTime === end
+  );
+  if (exact) return { startTime: exact.startTime, endTime: exact.endTime };
+  return { startTime: '14:00', endTime: '22:00' };
+}
+
+function resolveOptionId(role: ShiftRole, subLabel?: string): string {
+  if (subLabel) {
+    const bySub = POSITION_PILL_OPTIONS.find(
+      (opt) => opt.role === role && opt.subLabel === subLabel
+    );
+    if (bySub) return bySub.id;
+  }
+  const byRole = POSITION_PILL_OPTIONS.find((opt) => opt.role === role && !opt.subLabel);
+  if (byRole) return byRole.id;
+  const fallback = POSITION_PILL_OPTIONS.find((opt) => opt.role === role);
+  return fallback?.id ?? 'Server';
+}
+
 interface ShiftModalProps {
   employee: Employee;
   day: DayColumn;
+  weekDays: DayColumn[];
   existingShiftsInCell: ShiftEntry[];
   editingShift: ShiftEntry | null;
-  onSave: (
-    data: {
+  onSaveDayShifts: (params: {
+    employeeId: string;
+    targetDates: string[];
+    isOff: boolean;
+    slots: Array<{
       role: ShiftRole;
       subLabel?: string;
       startTime: string;
       endTime: string;
-      isManual: boolean;
       isOverBudget?: boolean;
-      note?: string;
-    },
-    targetShiftId: string | null
-  ) => void;
-  onDelete: (shiftId: string) => void;
+    }>;
+    note?: string;
+  }) => void;
+  onDeleteDayShifts: (employeeId: string, dateStr: string) => void;
   onClose: () => void;
-}
-
-function normalizeToStandardSlot(start: string, end: string): { startTime: string; endTime: string } {
-  const exact = SHIFT_PRESETS.find((p) => p.startTime === start && p.endTime === end);
-  if (exact) return { startTime: exact.startTime, endTime: exact.endTime };
-  return { startTime: '06:00', endTime: '14:00' };
 }
 
 export const ShiftModal: React.FC<ShiftModalProps> = ({
   employee,
   day,
+  weekDays,
   existingShiftsInCell,
   editingShift,
-  onSave,
-  onDelete,
+  onSaveDayShifts,
+  onDeleteDayShifts,
   onClose,
 }) => {
   const sortedCellShifts = useMemo(
@@ -52,330 +121,430 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     [existingShiftsInCell]
   );
 
-  const initialSlot =
-    editingShift && editingShift.role !== 'OFF'
-      ? normalizeToStandardSlot(editingShift.startTime, editingShift.endTime)
-      : { startTime: '06:00', endTime: '14:00' };
+  const defaultRole: ShiftRole =
+    employee.skills.find((s) => s !== 'OFF') ?? 'Server';
 
-  const [selectedShiftId, setSelectedShiftId] = useState<string | null>(
-    editingShift?.id ?? null
-  );
-  const [role, setRole] = useState<ShiftRole>(
-    editingShift?.role ?? employee.skills[0] ?? 'Host'
-  );
-  const [subLabel, setSubLabel] = useState<string>(editingShift?.subLabel ?? '');
-  const [startTime, setStartTime] = useState<string>(initialSlot.startTime);
-  const [endTime, setEndTime] = useState<string>(initialSlot.endTime);
-  const [isManual, setIsManual] = useState<boolean>(
-    editingShift ? editingShift.isManual : true
-  );
-  const [isOverBudget, setIsOverBudget] = useState<boolean>(
-    Boolean(editingShift?.isOverBudget)
-  );
-  const [note, setNote] = useState<string>(editingShift?.note ?? '');
+  const hasOnlyOff =
+    sortedCellShifts.length > 0 && sortedCellShifts.every((s) => s.role === 'OFF');
 
-  const selectExistingShift = (shift: ShiftEntry) => {
-    setSelectedShiftId(shift.id);
-    setRole(shift.role);
-    setSubLabel(shift.subLabel ?? '');
-    if (shift.role === 'OFF') {
-      setStartTime('06:00');
-      setEndTime('14:00');
-    } else {
-      const normalized = normalizeToStandardSlot(shift.startTime, shift.endTime);
-      setStartTime(normalized.startTime);
-      setEndTime(normalized.endTime);
+  const [isOffDay, setIsOffDay] = useState<boolean>(
+    editingShift ? editingShift.role === 'OFF' : hasOnlyOff
+  );
+
+  const initialSlots: ShiftSlotDraft[] = useMemo(() => {
+    const workShifts = sortedCellShifts.filter((s) => s.role !== 'OFF');
+    if (workShifts.length > 0) {
+      return workShifts.map((s) => {
+        const slot = normalizeToStandardSlot(s.startTime, s.endTime);
+        return {
+          id: s.id,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          role: s.role,
+          subLabel: s.subLabel,
+          isOverBudget: s.isOverBudget,
+        };
+      });
     }
-    setIsManual(shift.isManual);
-    setIsOverBudget(Boolean(shift.isOverBudget));
-    setNote(shift.note ?? '');
-  };
+    return [
+      {
+        id: createId('slot'),
+        startTime: '14:00',
+        endTime: '22:00',
+        role: defaultRole,
+        subLabel: defaultRole === 'Cashier' ? 'Cashier dining' : undefined,
+        isOverBudget: false,
+      },
+    ];
+  }, [sortedCellShifts, defaultRole]);
 
-  const switchToNewShift = () => {
-    setSelectedShiftId(null);
-    setRole(employee.skills[0] ?? 'Host');
-    setSubLabel('');
-    setStartTime('14:00');
-    setEndTime('22:00');
-    setIsManual(true);
-    setIsOverBudget(false);
-    setNote('');
-  };
+  const [slots, setSlots] = useState<ShiftSlotDraft[]>(initialSlots);
 
-  const previewDuration = useMemo(
-    () => getShiftDurationHours({ role, startTime, endTime }),
-    [role, startTime, endTime]
-  );
+  const initialNote =
+    editingShift?.note ?? sortedCellShifts.find((s) => Boolean(s.note))?.note ?? '';
+  const [note, setNote] = useState<string>(initialNote);
 
-  const previewValidation = useMemo(() => {
-    const candidate: ShiftEntry = {
-      id: selectedShiftId ?? 'preview',
+  const [selectedDates, setSelectedDates] = useState<string[]>([day.dateStr]);
+
+  const allWeekChecked =
+    weekDays.length > 0 && weekDays.every((d) => selectedDates.includes(d.dateStr));
+
+  const totalHours = useMemo(() => {
+    if (isOffDay) return 0;
+    return slots.reduce(
+      (sum, slot) =>
+        sum +
+        getShiftDurationHours({
+          role: slot.role,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+        }),
+      0
+    );
+  }, [isOffDay, slots]);
+
+  const validationWarnings = useMemo(() => {
+    if (isOffDay) return [];
+    const candidateEntries: ShiftEntry[] = slots.map((s) => ({
+      id: s.id,
       employeeId: employee.id,
       date: day.dateStr,
-      role,
-      startTime: role === 'OFF' ? '00:00' : startTime,
-      endTime: role === 'OFF' ? '00:00' : endTime,
-      isManual,
-    };
-    const otherShifts = existingShiftsInCell.filter((s) => s.id !== selectedShiftId);
-    return validateDayShifts([...otherShifts, candidate]);
-  }, [
-    selectedShiftId,
-    employee.id,
-    day.dateStr,
-    role,
-    startTime,
-    endTime,
-    isManual,
-    existingShiftsInCell,
-  ]);
+      role: s.role,
+      subLabel: s.subLabel,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      isManual: true,
+      isOverBudget: s.isOverBudget,
+    }));
+    return validateDayShifts(candidateEntries).warnings;
+  }, [isOffDay, slots, employee.id, day.dateStr]);
+
+  const handleSlotStartChange = (slotId: string, nextStart: string) => {
+    const allowedEnds = getAllowedEndTimes(nextStart);
+    setSlots((prev) =>
+      prev.map((slot) => {
+        if (slot.id !== slotId) return slot;
+        const nextEnd = allowedEnds.includes(slot.endTime)
+          ? slot.endTime
+          : allowedEnds[allowedEnds.length - 1] ?? '22:00';
+        return { ...slot, startTime: nextStart, endTime: nextEnd };
+      })
+    );
+  };
+
+  const handleSlotEndChange = (slotId: string, nextEnd: string) => {
+    setSlots((prev) =>
+      prev.map((slot) => (slot.id === slotId ? { ...slot, endTime: nextEnd } : slot))
+    );
+  };
+
+  const handleSelectPositionPill = (slotId: string, opt: PositionPillOption) => {
+    setSlots((prev) =>
+      prev.map((slot) =>
+        slot.id === slotId
+          ? { ...slot, role: opt.role, subLabel: opt.subLabel }
+          : slot
+      )
+    );
+  };
+
+  const handleAddSlot = () => {
+    const usedPair = new Set(slots.map((s) => `${s.startTime}-${s.endTime}`));
+    const nextPreset =
+      STANDARD_SHIFT_SLOTS.find((p) => !usedPair.has(`${p.startTime}-${p.endTime}`)) ??
+      STANDARD_SHIFT_SLOTS[0];
+    setSlots((prev) => [
+      ...prev,
+      {
+        id: createId('slot'),
+        startTime: nextPreset.startTime,
+        endTime: nextPreset.endTime,
+        role: defaultRole,
+        subLabel: defaultRole === 'Cashier' ? 'Cashier dining' : undefined,
+        isOverBudget: false,
+      },
+    ]);
+  };
+
+  const handleRemoveSlot = (slotId: string) => {
+    setSlots((prev) => (prev.length > 1 ? prev.filter((s) => s.id !== slotId) : prev));
+  };
+
+  const toggleDate = (dateStr: string) => {
+    setSelectedDates((prev) => {
+      if (prev.includes(dateStr)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((d) => d !== dateStr);
+      }
+      return [...prev, dateStr];
+    });
+  };
+
+  const toggleAllWeek = () => {
+    if (allWeekChecked) {
+      setSelectedDates([day.dateStr]);
+    } else {
+      setSelectedDates(weekDays.map((d) => d.dateStr));
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(
-      {
-        role,
-        subLabel: role === 'OFF' ? undefined : subLabel.trim() || undefined,
-        startTime: role === 'OFF' ? '00:00' : startTime,
-        endTime: role === 'OFF' ? '00:00' : endTime,
-        isManual,
-        isOverBudget: role === 'OFF' ? false : isOverBudget,
-        note: note.trim() || undefined,
-      },
-      selectedShiftId
-    );
+    const targetDates = selectedDates.length > 0 ? selectedDates : [day.dateStr];
+    onSaveDayShifts({
+      employeeId: employee.id,
+      targetDates,
+      isOff: isOffDay,
+      slots: isOffDay
+        ? []
+        : slots.map((s) => ({
+            role: s.role,
+            subLabel: s.subLabel,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            isOverBudget: s.isOverBudget,
+          })),
+      note: note.trim() || undefined,
+    });
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/45 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A3F46]/45 p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[#E7E5DE] bg-white p-6 shadow-xl"
+        className="max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-2xl border border-[#B8D2D6] bg-white p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-zinc-100 pb-4">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 className="text-base font-bold text-zinc-900">
-              {selectedShiftId ? 'Chỉnh tay ca làm' : 'Thêm ca làm mới'}
+            <h2 className="font-mono-tabular text-lg font-bold text-[#0F4C54]">
+              {day.dayShort} {day.displayDate}
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              {employee.name} · {day.dayFull} ({day.displayDate})
+            <p className="mt-0.5 text-sm font-bold uppercase tracking-wide text-[#1E434A]">
+              {employee.name}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+            className="rounded-lg p-1.5 text-[#274D54] transition-colors hover:bg-[#F3FAFB] hover:text-[#0F2C30]"
             aria-label="Đóng"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {sortedCellShifts.length > 0 && (
-          <div className="mt-4 rounded-lg border border-[#E7E5DE] bg-[#FAF9F6] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-zinc-700">
-                Ca hiện có trong ngày ({sortedCellShifts.length})
-              </span>
-              <button
-                type="button"
-                onClick={switchToNewShift}
-                className="inline-flex items-center gap-1 rounded-md border border-[#DEDCD4] bg-white px-2.5 py-1 text-xs font-semibold text-[#1F4B38] hover:bg-zinc-50"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Thêm ca khác
-              </button>
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {sortedCellShifts.map((s) => {
-                const cfg = ROLE_CONFIGS[s.role];
-                const active = selectedShiftId === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => selectExistingShift(s)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium ${cfg.bgClass} ${cfg.textClass} ${cfg.borderClass} ${
-                      active ? 'ring-2 ring-[#1F4B38]' : ''
-                    }`}
-                  >
-                    {s.role === 'OFF' ? 'OFF' : `${s.startTime}–${s.endTime} ${s.subLabel || s.role}`}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-zinc-800">Vị trí đảm nhận</label>
-            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {ROLE_ORDER.map((roleKey) => {
-                const cfg = ROLE_CONFIGS[roleKey];
-                const isSelected = role === roleKey;
+          {/* OFF cả ngày checkbox */}
+          <label className="inline-flex cursor-pointer items-center gap-2.5 select-none">
+            <input
+              type="checkbox"
+              checked={isOffDay}
+              onChange={(e) => setIsOffDay(e.target.checked)}
+              className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#19ABB5]"
+            />
+            <span className="text-sm font-bold text-[#0F2C30]">OFF cả ngày</span>
+          </label>
+
+          {/* Shift slots */}
+          {!isOffDay && (
+            <div className="space-y-3">
+              {slots.map((slot, idx) => {
+                const allowedEndTimes = getAllowedEndTimes(slot.startTime);
+                const selectedOptId = resolveOptionId(slot.role, slot.subLabel);
+
                 return (
-                  <button
-                    key={roleKey}
-                    type="button"
-                    onClick={() => {
-                      setRole(roleKey);
-                      if (roleKey === 'Cashier' && !subLabel) setSubLabel('Cashier dining');
-                      else if (roleKey !== 'Cashier' && subLabel === 'Cashier dining') setSubLabel('');
-                    }}
-                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition-all ${
-                      isSelected
-                        ? 'border-[#1F4B38] bg-[#F2FBF7] text-[#145339] ring-2 ring-[#1F4B38]/15'
-                        : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-                    }`}
+                  <div
+                    key={slot.id}
+                    className="relative rounded-xl border border-[#B8D2D6] bg-[#EFF7F9] p-4"
                   >
-                    <span
-                      className="h-3 w-3 shrink-0 rounded-sm border border-zinc-300"
-                      style={{ backgroundColor: cfg.swatchColor }}
-                    />
-                    <span className="truncate">{cfg.label}</span>
-                  </button>
+                    {slots.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSlot(slot.id)}
+                        title="Xóa khung giờ này"
+                        className="absolute top-3 right-3 rounded-md p-1 text-[#274D54] transition-colors hover:bg-[#D6E7EA] hover:text-[#0F2C30]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    {/* GIỜ VÀO / GIỜ RA (strictly limited to 6 standard fixed shift slots) */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wide text-[#0F2C30]">
+                          GIỜ VÀO{slots.length > 1 ? ` · CA ${idx + 1}` : ''}
+                        </label>
+                        <div className="relative mt-1.5">
+                          <select
+                            value={slot.startTime}
+                            onChange={(e) => handleSlotStartChange(slot.id, e.target.value)}
+                            className="font-mono-tabular w-full appearance-none rounded-lg border border-[#8FBAC0] bg-white py-2.5 pr-9 pl-3 text-sm font-semibold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none"
+                          >
+                            {ALLOWED_START_TIMES.map((t) => (
+                              <option key={t} value={t}>
+                                {formatTimeDisplay12h(t)} ({t})
+                              </option>
+                            ))}
+                          </select>
+                          <Clock className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-[#274D54]" />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wide text-[#0F2C30]">
+                          GIỜ RA
+                        </label>
+                        <div className="relative mt-1.5">
+                          <select
+                            value={slot.endTime}
+                            onChange={(e) => handleSlotEndChange(slot.id, e.target.value)}
+                            className="font-mono-tabular w-full appearance-none rounded-lg border border-[#8FBAC0] bg-white py-2.5 pr-9 pl-3 text-sm font-semibold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none"
+                          >
+                            {allowedEndTimes.map((t) => (
+                              <option key={t} value={t}>
+                                {formatTimeDisplay12h(t)} ({t})
+                              </option>
+                            ))}
+                          </select>
+                          <Clock className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-[#274D54]" />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* VỊ TRÍ Pills */}
+                    <div className="mt-3.5">
+                      <span className="block text-xs font-bold uppercase tracking-wide text-[#0F2C30]">
+                        VỊ TRÍ
+                      </span>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {POSITION_PILL_OPTIONS.map((opt) => {
+                          const cfg = ROLE_CONFIGS[opt.role];
+                          const isSelected = selectedOptId === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSelectPositionPill(slot.id, opt)}
+                              className={`rounded-full border px-3 py-1 text-xs font-bold transition-all ${cfg.bgClass} ${cfg.textClass} ${
+                                isSelected
+                                  ? 'border-[#0F4C54] ring-2 ring-[#0F4C54] ring-offset-1 shadow-xs'
+                                  : `${cfg.borderClass} hover:brightness-95`
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
                 );
               })}
-            </div>
-          </div>
 
-          {role !== 'OFF' && (
-            <>
-              <div>
-                <span className="block text-xs font-semibold text-zinc-800">
-                  Khung giờ làm việc cố định
+              {/* + Thêm khung giờ & Tổng giờ */}
+              <div className="flex items-center justify-between gap-3 px-1">
+                <button
+                  type="button"
+                  onClick={handleAddSlot}
+                  className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0F4C54] transition-colors hover:text-[#093338]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Thêm khung giờ</span>
+                </button>
+                <span className="font-mono-tabular text-sm font-medium text-[#274D54]">
+                  Tổng: <strong className="font-bold text-[#0F2C30]">{formatHoursComma(totalHours, 2)} h</strong>
                 </span>
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {SHIFT_PRESETS.map((preset) => {
-                    const active =
-                      startTime === preset.startTime && endTime === preset.endTime;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setStartTime(preset.startTime);
-                          setEndTime(preset.endTime);
-                        }}
-                        className={`font-mono-tabular flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                          active
-                            ? 'border-[#1F4B38] bg-[#1F4B38] text-white'
-                            : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
-                        }`}
-                      >
-                        <span>{preset.label}</span>
-                        <span
-                          className={`text-[10px] ${
-                            active ? 'text-emerald-100' : 'text-zinc-400'
-                          }`}
-                        >
-                          {preset.hours}h
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700">
-                  Nhãn hiển thị phụ (tùy chọn, vd: Cashier dining)
-                </label>
-                <input
-                  type="text"
-                  value={subLabel}
-                  onChange={(e) => setSubLabel(e.target.value)}
-                  placeholder={role}
-                  className="mt-1.5 w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
-                />
-              </div>
-            </>
+            </div>
           )}
 
+          {validationWarnings.length > 0 && (
+            <div className="rounded-lg border border-[#E0A899] bg-[#FBECE8] px-3 py-2 text-xs font-bold text-[#9B1C1C]">
+              {validationWarnings.join(' · ')}
+            </div>
+          )}
+
+          {/* Ghi chú / Lý do thay đổi */}
           <div>
-            <label className="block text-xs font-semibold text-zinc-700">
-              Ghi chú (tùy chọn)
+            <label className="block text-xs font-bold uppercase tracking-wide text-[#0F2C30]">
+              LÝ DO THAY ĐỔI / GHI CHÚ
             </label>
             <textarea
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Ví dụ: Hỗ trợ bàn VIP, xin về sớm 15 phút, nghỉ có phép..."
-              className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#1F4B38] focus:outline-none"
+              placeholder="VD: Thư quen cashier tối; không xếp Minh Anh sau 20:00; ngày chay cần 2 BKT từ 10:00..."
+              className="mt-1.5 w-full resize-y rounded-xl border border-[#8FBAC0] bg-white px-3.5 py-2.5 text-sm font-medium text-[#0F2C30] placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:outline-none"
             />
           </div>
 
-          <div className="space-y-2 rounded-lg bg-[#FAF9F6] px-3.5 py-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-2 font-medium text-zinc-800">
-                <input
-                  type="checkbox"
-                  checked={isManual}
-                  onChange={(e) => setIsManual(e.target.checked)}
-                  className="h-4 w-4 rounded border-zinc-300 text-[#1F4B38] focus:ring-[#1F4B38]"
-                />
-                <span>Giữ (khóa khi bấm Xếp ca tự động)</span>
-              </label>
-              {role !== 'OFF' && (
-                <span className="font-mono-tabular font-semibold text-zinc-900">
-                  {formatHoursComma(previewDuration, 1)} h
-                </span>
-              )}
-            </div>
+          {/* ÁP DỤNG CHO CÁC NGÀY */}
+          <div>
+            <span className="block text-xs font-bold uppercase tracking-wide text-[#0F2C30]">
+              ÁP DỤNG CHO CÁC NGÀY
+            </span>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {weekDays.map((wd) => {
+                const checked = selectedDates.includes(wd.dateStr);
+                return (
+                  <button
+                    key={wd.dateStr}
+                    type="button"
+                    onClick={() => toggleDate(wd.dateStr)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-colors ${
+                      checked
+                        ? 'border-2 border-[#0F4C54] bg-[#D1F2F5] font-bold text-[#0A3F46]'
+                        : 'border border-[#A6C9CE] bg-white font-semibold text-[#0F2C30] hover:bg-[#F3FAFB]'
+                    }`}
+                  >
+                    <span
+                      className={`flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border ${
+                        checked
+                          ? 'border-[#0F4C54] bg-[#0F4C54] text-white'
+                          : 'border-[#7EAAB1] bg-white'
+                      }`}
+                    >
+                      {checked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                    </span>
+                    <span className="font-mono-tabular">
+                      {wd.dayShort} {wd.displayDate}
+                    </span>
+                  </button>
+                );
+              })}
 
-            {role !== 'OFF' && (
-              <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-800">
-                <input
-                  type="checkbox"
-                  checked={isOverBudget}
-                  onChange={(e) => setIsOverBudget(e.target.checked)}
-                  className="h-4 w-4 rounded border-amber-400 text-amber-700 focus:ring-amber-700"
-                />
-                <span>Dư định biên (máy xếp để đủ ngày công)</span>
-              </label>
-            )}
-          </div>
-
-          {previewValidation.warnings.length > 0 && (
-            <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-              <span>{previewValidation.warnings.join(' · ')}</span>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between gap-3 border-t border-zinc-100 pt-4">
-            {selectedShiftId ? (
               <button
                 type="button"
-                onClick={() => onDelete(selectedShiftId)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                onClick={toggleAllWeek}
+                className={`inline-flex items-center gap-1.5 rounded-full border-dashed px-3 py-1 text-xs transition-colors ${
+                  allWeekChecked
+                    ? 'border-2 border-[#0F4C54] bg-[#D1F2F5] font-bold text-[#0A3F46]'
+                    : 'border border-[#7EAAB1] bg-white font-semibold text-[#0F2C30] hover:bg-[#F3FAFB]'
+                }`}
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                Xóa ca
+                <span
+                  className={`flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border ${
+                    allWeekChecked
+                      ? 'border-[#0F4C54] bg-[#0F4C54] text-white'
+                      : 'border-[#7EAAB1] bg-white'
+                  }`}
+                >
+                  {allWeekChecked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+                </span>
+                <span>CẢ TUẦN</span>
               </button>
-            ) : (
-              <span />
-            )}
+            </div>
+          </div>
 
-            <div className="flex items-center gap-2">
+          {/* Footer */}
+          <div className="flex items-center justify-between gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => onDeleteDayShifts(employee.id, day.dateStr)}
+              className="px-1 py-2 text-sm font-bold text-[#274D54] transition-colors hover:text-[#9B1C1C]"
+            >
+              Xoá ngày này
+            </button>
+
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-zinc-200 bg-white px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
+                className="rounded-xl border border-[#A6C9CE] bg-white px-5 py-2 text-sm font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB]"
               >
-                Hủy
+                Huỷ
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-[#1F4B38] px-4 py-2 text-xs font-semibold text-white hover:bg-[#173A2B]"
+                className="rounded-xl bg-[#0F4C54] px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-[#093338]"
               >
-                {selectedShiftId ? 'Cập nhật ca' : 'Lưu ca'}
+                Lưu
               </button>
             </div>
           </div>

@@ -1,13 +1,18 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
+  Calendar,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Plus,
-  Zap,
-  ClipboardCopy,
+  Sparkles,
+  Loader2,
   Search,
   Save,
   Check,
+  AlertTriangle,
+  UserX,
+  X,
 } from 'lucide-react';
 import type {
   ActiveTab,
@@ -17,6 +22,8 @@ import type {
   DayColumn,
   DayEvent,
   Employee,
+  FormSubmissionMeta,
+  FormSubmissionRecord,
   ShiftEntry,
   ShiftRole,
 } from './types/schedule';
@@ -37,9 +44,13 @@ import {
   ROLE_CONFIGS,
   ROLE_ORDER,
   createId,
-  formatHoursComma,
+  normalizeVietnameseKey,
 } from './utils/shiftUtils';
-import { computeWeekStats, runAutoSchedule } from './utils/autoScheduler';
+import {
+  reconcileAiSchedule,
+  type AiShiftAssignment,
+  type DailyCoverageGap,
+} from './utils/autoScheduler';
 import { ScheduleGrid } from './components/ScheduleGrid';
 import { AvailabilityTab } from './components/AvailabilityTab';
 import { StaffTab } from './components/StaffTab';
@@ -47,16 +58,10 @@ import { ShiftModal } from './components/ShiftModal';
 import { EventModal } from './components/EventModal';
 import { StaffModal } from './components/StaffModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { PublicScheduleForm } from './components/PublicScheduleForm';
 
-const SAVED_SNAPSHOT_KEY = 'foh_ops_saved_snapshot_v4';
-
-const LEGACY_STORAGE_KEYS = {
-  employees: 'foh_ops_employees_v3',
-  shifts: 'foh_ops_shifts_v3',
-  availability: 'foh_ops_availability_v3',
-  events: 'foh_ops_events_v3',
-  lastScheduledAt: 'foh_ops_last_run_v3',
-};
+const SAVED_SNAPSHOT_KEY = 'foh_ops_saved_snapshot_v7';
+const DISMISSED_FORMS_KEY = 'foh_ops_dismissed_forms_v1';
 
 interface SavedSnapshot {
   employees: Employee[];
@@ -67,16 +72,6 @@ interface SavedSnapshot {
   savedAt: string;
 }
 
-function loadLegacyOrDefault<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 function normalizeEmployees(list: Employee[]): Employee[] {
   return list.map((emp) => ({
     ...emp,
@@ -84,16 +79,33 @@ function normalizeEmployees(list: Employee[]): Employee[] {
   }));
 }
 
+function loadDismissedFormTokens(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DISMISSED_FORMS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeDismissedFormTokens(tokens: Set<string>): void {
+  try {
+    localStorage.setItem(DISMISSED_FORMS_KEY, JSON.stringify(Array.from(tokens)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function loadSavedSnapshot(): SavedSnapshot {
   const defaultSnapshot: SavedSnapshot = {
-    employees: normalizeEmployees(
-      loadLegacyOrDefault(LEGACY_STORAGE_KEYS.employees, INITIAL_EMPLOYEES)
-    ),
-    shifts: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.shifts, INITIAL_SHIFTS),
-    availability: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.availability, INITIAL_AVAILABILITY),
-    events: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.events, INITIAL_EVENTS),
-    lastScheduledAt: loadLegacyOrDefault(LEGACY_STORAGE_KEYS.lastScheduledAt, '00:52:25 08/12/2026'),
-    savedAt: '00:52:25 08/12/2026',
+    employees: normalizeEmployees(INITIAL_EMPLOYEES),
+    shifts: INITIAL_SHIFTS,
+    availability: INITIAL_AVAILABILITY,
+    events: INITIAL_EVENTS,
+    lastScheduledAt: '',
+    savedAt: '',
   };
 
   try {
@@ -142,10 +154,41 @@ export const App: React.FC = () => {
   const [activeRoleFilter, setActiveRoleFilter] = useState<ShiftRole | null>(null);
   const [activeOverBudgetFilter, setActiveOverBudgetFilter] = useState<boolean>(false);
   const [hideEmptyEmployees, setHideEmptyEmployees] = useState<boolean>(false);
+  const [showNoShiftByDay, setShowNoShiftByDay] = useState<boolean>(false);
+  const [weekMenuOpen, setWeekMenuOpen] = useState<boolean>(false);
+  const weekMenuRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Feedback banner/toast
+  // Submission tracking for Đăng ký thời gian
+  const [submittedWeekKeys, setSubmittedWeekKeys] = useState<Record<string, boolean>>({});
+  const [formMetaByEmpWeek, setFormMetaByEmpWeek] = useState<Record<string, FormSubmissionMeta>>({});
+  const [isSyncingForms, setIsSyncingForms] = useState<boolean>(false);
+  const [formPreviewOpen, setFormPreviewOpen] = useState<boolean>(false);
+
+  const isStandaloneFormMode = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const pathClean = window.location.pathname.replace(/\/+$/, '');
+    return (
+      pathClean === '/form' ||
+      new URLSearchParams(window.location.search).get('mode') === 'form'
+    );
+  }, []);
+
+  const employeesRef = useRef<Employee[]>(employees);
+  employeesRef.current = employees;
+  const formMetaRef = useRef<Record<string, FormSubmissionMeta>>(formMetaByEmpWeek);
+  formMetaRef.current = formMetaByEmpWeek;
+
+  // Feedback banner/toast & AI state
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isSchedulingAI, setIsSchedulingAI] = useState<boolean>(false);
+  const [aiScheduleStep, setAiScheduleStep] = useState<'idle' | 'reviewing' | 'scheduling'>('idle');
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiCoverageGaps, setAiCoverageGaps] = useState<DailyCoverageGap[]>([]);
+  const [aiShortageNotes, setAiShortageNotes] = useState<string[]>([]);
+  const [aiReviewSummary, setAiReviewSummary] = useState<string | null>(null);
+  const [aiTightDays, setAiTightDays] = useState<string[]>([]);
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
 
   // Modals
   const [shiftModalState, setShiftModalState] = useState<{
@@ -172,36 +215,318 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const t = window.setTimeout(() => setToastMessage(null), 3200);
+    const t = window.setTimeout(() => setToastMessage(null), 4000);
     return () => window.clearTimeout(t);
   }, [toastMessage]);
+
+  useEffect(() => {
+    if (!weekMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (weekMenuRef.current && !weekMenuRef.current.contains(event.target as Node)) {
+        setWeekMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [weekMenuOpen]);
+
+  const syncFormSubmissions = useCallback(async (quiet = true) => {
+    if (!quiet) setIsSyncingForms(true);
+    try {
+      const res = await fetch('/api/form-submissions');
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as {
+        submissions?: FormSubmissionRecord[];
+      };
+      const submissions = Array.isArray(data.submissions) ? data.submissions : [];
+      if (submissions.length === 0) return;
+
+      const workingEmployees = [...employeesRef.current];
+      const prevMeta = formMetaRef.current;
+      const dismissedTokens = loadDismissedFormTokens();
+
+      const addedEmployees: Employee[] = [];
+      const matchedEntries: AvailabilityMap = {};
+      const matchedSubmittedKeys: Record<string, boolean> = {};
+      const matchedMeta: Record<string, FormSubmissionMeta> = {};
+      const newlyReceivedNames: string[] = [];
+
+      for (const sub of submissions) {
+        const subNormName = normalizeVietnameseKey(sub.employeeName || '');
+        const token = `${subNormName}_${sub.submittedAt}`;
+        if (dismissedTokens.has(token)) continue;
+
+        let matchedEmp =
+          (sub.employeeId
+            ? workingEmployees.find((e) => e.id === sub.employeeId)
+            : undefined) ??
+          workingEmployees.find(
+            (e) => normalizeVietnameseKey(e.name) === subNormName
+          );
+
+        if (!matchedEmp && sub.employeeName?.trim()) {
+          const detectedRoles = new Set<ShiftRole>();
+          let workingDayCount = 0;
+          for (const entry of Object.values(sub.entriesByDate || {})) {
+            if (!entry.available) continue;
+            workingDayCount++;
+            if (entry.role && entry.role !== 'OFF') detectedRoles.add(entry.role);
+            for (const sl of entry.slots || []) {
+              if (sl.role && sl.role !== 'OFF') detectedRoles.add(sl.role);
+            }
+          }
+          const skills: ShiftRole[] =
+            detectedRoles.size > 0 ? Array.from(detectedRoles) : ['Server'];
+          const isFt = workingDayCount >= 5;
+          matchedEmp = {
+            id: sub.employeeId || createId('emp'),
+            name: sub.employeeName.trim().toUpperCase(),
+            contractType: isFt ? 'FT' : 'PT',
+            skills,
+            targetHours: isFt ? 44 : 24,
+            daysPerWeek: isFt ? 6 : Math.max(1, workingDayCount || 5),
+          };
+          workingEmployees.push(matchedEmp);
+          addedEmployees.push(matchedEmp);
+        }
+
+        if (!matchedEmp) continue;
+
+        const empWeekKey = `${matchedEmp.id}_${sub.weekMonday}`;
+        const existingMeta = prevMeta[empWeekKey];
+        if (!existingMeta || existingMeta.submittedAt !== sub.submittedAt) {
+          if (sub.source !== 'manager-tab') {
+            newlyReceivedNames.push(matchedEmp.name);
+          }
+          matchedMeta[empWeekKey] = {
+            submittedAt: sub.submittedAt,
+            source: sub.source,
+          };
+          matchedSubmittedKeys[empWeekKey] = true;
+          for (const [dateStr, entry] of Object.entries(sub.entriesByDate || {})) {
+            matchedEntries[`${matchedEmp.id}_${dateStr}`] = entry;
+          }
+        }
+      }
+
+      if (addedEmployees.length > 0) {
+        setEmployees((prev) => [...prev, ...addedEmployees]);
+      }
+
+      if (Object.keys(matchedMeta).length > 0) {
+        setAvailability((prev) => ({ ...prev, ...matchedEntries }));
+        setSubmittedWeekKeys((prev) => ({ ...prev, ...matchedSubmittedKeys }));
+        setFormMetaByEmpWeek((prev) => ({ ...prev, ...matchedMeta }));
+        if (newlyReceivedNames.length > 0) {
+          setToastMessage(
+            newlyReceivedNames.length === 1
+              ? `Đã nhận lịch đăng ký từ Form của ${newlyReceivedNames[0]}.`
+              : `Đã đồng bộ ${newlyReceivedNames.length} lịch đăng ký mới từ Form.`
+          );
+        }
+      } else if (!quiet) {
+        setToastMessage('Đã đồng bộ: chưa có form mới nào thêm từ website.');
+      }
+    } catch {
+      if (!quiet) {
+        setToastMessage('Không thể kiểm tra dữ liệu form lúc này.');
+      }
+    } finally {
+      if (!quiet) setIsSyncingForms(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isStandaloneFormMode) return;
+    void syncFormSubmissions(true);
+    const interval = window.setInterval(() => {
+      void syncFormSubmissions(true);
+    }, 4000);
+    return () => window.clearInterval(interval);
+  }, [isStandaloneFormMode, syncFormSubmissions]);
 
   const weekDays = useMemo(() => getWeekDays(currentMonday), [currentMonday]);
   const weekRangeLabel = useMemo(
     () => formatCompactWeekRange(currentMonday),
     [currentMonday]
   );
+  const isDefaultCurrentWeek = currentMonday === SAMPLE_WEEK_MONDAY;
+  const weekOptions = useMemo(() => {
+    const todayMonday = SAMPLE_WEEK_MONDAY; // Tuần chứa Thứ 5, 10/12/2026
+    const candidates = [
+      addDays(currentMonday, -14),
+      addDays(currentMonday, -7),
+      currentMonday,
+      addDays(currentMonday, 7),
+      addDays(currentMonday, 14),
+      SAMPLE_WEEK_MONDAY,
+    ];
+    const uniqueSorted = Array.from(new Set(candidates)).sort();
+    return uniqueSorted.map((mondayStr) => ({
+      mondayStr,
+      label: formatCompactWeekRange(mondayStr),
+      isSampleCurrent: mondayStr === SAMPLE_WEEK_MONDAY,
+      isTodayWeek: mondayStr === todayMonday,
+    }));
+  }, [currentMonday]);
 
-  const weekStats = useMemo(
-    () => computeWeekStats(weekDays, shifts, events),
-    [weekDays, shifts, events]
-  );
+  const noShiftByDaySummary = useMemo(() => {
+    return weekDays.map((day) => {
+      const unassignedEmployees: Employee[] = [];
+      const offEmployees: Employee[] = [];
+      let workingCount = 0;
 
-  // Auto-schedule handler ("Xếp ca")
-  const handleRunAutoSchedule = () => {
-    const nextShifts = runAutoSchedule({
-      employees,
-      weekDays,
-      existingShifts: shifts,
-      availability,
-      events,
+      for (const emp of employees) {
+        const dayShifts = shifts.filter(
+          (s) => s.employeeId === emp.id && s.date === day.dateStr
+        );
+        const hasWorkShift = dayShifts.some((s) => s.role !== 'OFF');
+
+        if (hasWorkShift) {
+          workingCount++;
+        } else if (dayShifts.length === 0) {
+          unassignedEmployees.push(emp);
+        } else {
+          offEmployees.push(emp);
+        }
+      }
+
+      return {
+        day,
+        workingCount,
+        hasNoOneWorking: workingCount === 0,
+        unassignedEmployees,
+        offEmployees,
+        totalNoWorkCount: unassignedEmployees.length + offEmployees.length,
+      };
     });
-    setShifts(nextShifts);
-    const ts = formatTimestampVN(new Date());
-    setLastScheduledAt(ts);
-    setHasUnsavedChanges(true);
-    setActiveTab('schedule');
-    setToastMessage('Đã xếp ca xong. Bấm nút "Lưu" dưới chữ OFF để lưu cố định lịch này.');
+  }, [weekDays, employees, shifts]);
+
+
+  // 2-Step AI Auto-schedule handler ("Xếp ca AI"):
+  // Step 1: AI inspects "Đăng ký thời gian" first
+  // Step 2: AI schedules onto "Lịch xếp" based on Step 1 findings
+  const handleRunAutoSchedule = async () => {
+    if (isSchedulingAI) return;
+    setIsSchedulingAI(true);
+    setAiScheduleStep('reviewing');
+    setAiError(null);
+    setAiCoverageGaps([]);
+    setAiShortageNotes([]);
+    setAiReviewSummary(null);
+    setAiTightDays([]);
+    setAiSummary(null);
+
+    // Show "Đăng ký thời gian" first while AI reads it
+    setActiveTab('availability');
+
+    try {
+      // Step 1: Review Đăng ký thời gian
+      const reviewRes = await fetch('/api/ai-review-availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employees,
+          weekDays,
+          existingShifts: shifts,
+          availability,
+          events,
+        }),
+      });
+
+      const reviewPayload = (await reviewRes.json().catch(() => ({}))) as {
+        overview?: string;
+        tightDays?: string[];
+        error?: string;
+      };
+
+      if (!reviewRes.ok) {
+        throw new Error(
+          reviewPayload.error ||
+            `Không thể kiểm tra Đăng ký thời gian (mã lỗi ${reviewRes.status}).`
+        );
+      }
+
+      const reviewOverview = reviewPayload.overview?.trim() || '';
+      const tightDays = Array.isArray(reviewPayload.tightDays)
+        ? reviewPayload.tightDays
+        : [];
+      setAiReviewSummary(reviewOverview || null);
+      setAiTightDays(tightDays);
+
+      // Step 2: Schedule shifts onto Lịch xếp using audited Đăng ký thời gian
+      setAiScheduleStep('scheduling');
+
+      const response = await fetch('/api/ai-schedule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employees,
+          weekDays,
+          existingShifts: shifts,
+          availability,
+          events,
+          availabilityAuditSummary: [
+            reviewOverview,
+            tightDays.length > 0 ? `Ngày cần lưu ý: ${tightDays.join('; ')}` : '',
+          ]
+            .filter(Boolean)
+            .join(' | '),
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        assignments?: AiShiftAssignment[];
+        summary?: string;
+        error?: string;
+      };
+
+      if (!response.ok) {
+        throw new Error(
+          payload.error || `Không thể chạy AI xếp ca (mã lỗi ${response.status}).`
+        );
+      }
+
+      const { shifts: nextShifts, dailyGaps, shortageNotes } = reconcileAiSchedule({
+        employees,
+        weekDays,
+        existingShifts: shifts,
+        availability,
+        events,
+        aiAssignments: Array.isArray(payload.assignments) ? payload.assignments : [],
+      });
+
+      setShifts(nextShifts);
+      const ts = formatTimestampVN(new Date());
+      setLastScheduledAt(ts);
+      setHasUnsavedChanges(true);
+      setActiveTab('schedule');
+      setAiCoverageGaps(dailyGaps);
+      setAiShortageNotes(shortageNotes);
+      setAiSummary(payload.summary?.trim() || null);
+
+      if (dailyGaps.length === 0 && shortageNotes.length > 0) {
+        setToastMessage(
+          'AI đã xem Đăng ký thời gian và tự điều phối để giữ đủ định biên cả tuần trên Lịch xếp. Bấm "Lưu" để cố định.'
+        );
+      } else if (dailyGaps.length === 0) {
+        setToastMessage(
+          'AI đã xem Đăng ký thời gian và xếp ca đủ 2 Host, 1 Booking, 1 Cashier, 1 Shift leader, Server cho cả tuần.'
+        );
+      } else {
+        setToastMessage(
+          'AI đã xếp tối đa khả năng từ Đăng ký thời gian nhưng vẫn còn thiếu quân số tối thiểu.'
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Lỗi kết nối khi gọi AI xếp ca.';
+      setAiError(msg);
+      setToastMessage(msg);
+    } finally {
+      setIsSchedulingAI(false);
+      setAiScheduleStep('idle');
+    }
   };
 
   // Explicit Save ("Lưu") - locks the saved snapshot until a new schedule is generated and Lưu is clicked again
@@ -230,38 +555,6 @@ export const App: React.FC = () => {
     setSavedAt(snap.savedAt);
     setHasUnsavedChanges(false);
     setToastMessage('Đã hoàn tác về bản lịch đã lưu gần nhất.');
-  };
-
-  // Copy schedule to FOH table (clipboard TSV/text + confirmation)
-  const handleCopyToFoh = async () => {
-    const header = ['Nhân sự', ...weekDays.map((d) => `${d.dayShort} ${d.displayDate}`)].join('\t');
-    const weekDateSet = new Set(weekDays.map((d) => d.dateStr));
-    const lines = employees.map((emp) => {
-      const cells = weekDays.map((day) => {
-        const dayShifts = shifts.filter(
-          (s) => s.employeeId === emp.id && s.date === day.dateStr && weekDateSet.has(s.date)
-        );
-        if (dayShifts.length === 0) return '-';
-        return dayShifts
-          .map((s) => {
-            const base =
-              s.role === 'OFF' ? 'OFF' : `${s.startTime}-${s.endTime} ${s.subLabel || s.role}`;
-            return s.note ? `${base} (${s.note})` : base;
-          })
-          .join(' / ');
-      });
-      return [emp.name, ...cells].join('\t');
-    });
-
-    const text = [header, ...lines].join('\n');
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
-      setToastMessage('Đã sao chép bảng lịch tuần sang bộ nhớ tạm để dán vào bảng FOH.');
-    } catch {
-      setToastMessage('Đã chuẩn bị dữ liệu bảng FOH cho tuần ' + weekRangeLabel + '.');
-    }
   };
 
   // Shift CRUD (supports OFF cả ngày, multi-slot khung giờ, and multi-day apply)
@@ -422,8 +715,24 @@ export const App: React.FC = () => {
   };
 
   const handleConfirmDeleteEmployee = (employee: Employee) => {
+    const normName = normalizeVietnameseKey(employee.name);
+    const tokens = loadDismissedFormTokens();
+    for (const [key, meta] of Object.entries(formMetaByEmpWeek)) {
+      if (key.startsWith(`${employee.id}_`) && meta.submittedAt) {
+        tokens.add(`${normName}_${meta.submittedAt}`);
+      }
+    }
+    writeDismissedFormTokens(tokens);
+
     setEmployees((prev) => prev.filter((e) => e.id !== employee.id));
     setShifts((prev) => prev.filter((s) => s.employeeId !== employee.id));
+    setAvailability((prev) => {
+      const next: AvailabilityMap = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${employee.id}_`)) next[k] = v;
+      }
+      return next;
+    });
     setHasUnsavedChanges(true);
     setConfirmState(null);
     setToastMessage(`Đã xóa nhân sự ${employee.name}.`);
@@ -442,56 +751,32 @@ export const App: React.FC = () => {
     setHasUnsavedChanges(true);
   };
 
-  const handleFillSampleAvailability = () => {
-    const presetCycle: Array<{ start: string; end: string }> = [
-      { start: '06:00', end: '14:00' },
-      { start: '10:00', end: '18:00' },
-      { start: '14:00', end: '22:00' },
-      { start: '06:00', end: '10:00' },
-      { start: '10:00', end: '14:00' },
-      { start: '18:00', end: '22:00' },
-    ];
-    setAvailability((prev) => {
-      const next = { ...prev };
-      employees.forEach((emp, empIdx) => {
-        const offDayIdx = (empIdx + 4) % 7;
-        weekDays.forEach((day, dayIdx) => {
-          const key = `${emp.id}_${day.dateStr}`;
-          if (dayIdx === offDayIdx) {
-            next[key] = { available: false, startTime: '00:00', endTime: '00:00' };
-          } else {
-            const slot = presetCycle[(empIdx + dayIdx) % presetCycle.length];
-            next[key] = { available: true, startTime: slot.start, endTime: slot.end };
-          }
-        });
-      });
-      return next;
-    });
-    setHasUnsavedChanges(true);
-    setToastMessage('Đã điền khung giờ rảnh mẫu cho tất cả nhân sự trong tuần.');
-  };
-
-  // Restore sample data
+  // Clear all schedule & staff data
   const handleConfirmRestoreSample = () => {
-    const restoredTs = '00:52:25 08/12/2026';
     setCurrentMonday(SAMPLE_WEEK_MONDAY);
-    setEmployees(INITIAL_EMPLOYEES);
-    setShifts(INITIAL_SHIFTS);
-    setAvailability(INITIAL_AVAILABILITY);
-    setEvents(INITIAL_EVENTS);
-    setLastScheduledAt(restoredTs);
-    setSavedAt(restoredTs);
+    setEmployees([]);
+    setShifts([]);
+    setAvailability({});
+    setSubmittedWeekKeys({});
+    setFormMetaByEmpWeek({});
+    setEvents([]);
+    setLastScheduledAt('');
+    setSavedAt('');
     setHasUnsavedChanges(false);
+    writeDismissedFormTokens(new Set());
     writeSavedSnapshot({
-      employees: INITIAL_EMPLOYEES,
-      shifts: INITIAL_SHIFTS,
-      availability: INITIAL_AVAILABILITY,
-      events: INITIAL_EVENTS,
-      lastScheduledAt: restoredTs,
-      savedAt: restoredTs,
+      employees: [],
+      shifts: [],
+      availability: {},
+      events: [],
+      lastScheduledAt: '',
+      savedAt: '',
+    });
+    void fetch('/api/form-submissions', { method: 'DELETE' }).catch(() => {
+      // Ignore network error
     });
     setConfirmState(null);
-    setToastMessage('Đã khôi phục dữ liệu mẫu FOH Operations.');
+    setToastMessage('Đã xóa toàn bộ danh sách lịch để bắt đầu lại từ đầu.');
   };
 
   const existingShiftsForModalCell = useMemo(() => {
@@ -502,6 +787,27 @@ export const App: React.FC = () => {
         s.date === shiftModalState.day.dateStr
     );
   }, [shiftModalState, shifts]);
+
+  if (isStandaloneFormMode || formPreviewOpen) {
+    return (
+      <PublicScheduleForm
+        employees={employees}
+        initialMonday={currentMonday}
+        onSubmittedSuccess={() => {
+          void syncFormSubmissions(true);
+        }}
+        onBackToApp={
+          formPreviewOpen
+            ? () => {
+                setFormPreviewOpen(false);
+                setActiveTab('availability');
+                void syncFormSubmissions(false);
+              }
+            : undefined
+        }
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F0F8FB] text-[#0F2C30]">
@@ -519,7 +825,7 @@ export const App: React.FC = () => {
               onClick={() => setConfirmState({ type: 'restoreSample' })}
               className="font-semibold text-[#274D54] underline decoration-[#135B64]/60 underline-offset-2 transition-colors hover:text-[#0F4C54]"
             >
-              Khôi phục dữ liệu mẫu
+              Xóa toàn bộ lịch
             </button>
           </div>
 
@@ -540,7 +846,7 @@ export const App: React.FC = () => {
               </>
             ) : (
               <div className="flex items-center gap-2 font-semibold text-[#0C4148]">
-                <span>Đã lưu cố định ({savedAt})</span>
+                <span>{savedAt ? `Đã lưu cố định (${savedAt})` : 'Chưa lưu bản lịch nào'}</span>
                 <span className="h-2.5 w-2.5 rounded-full bg-[#19ABB5]" />
               </div>
             )}
@@ -551,57 +857,102 @@ export const App: React.FC = () => {
       {/* Main Container */}
       <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8">
         {/* Header Bar */}
-        <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-3">
-              {/* < Tuần > Pill */}
-              <div className="no-print inline-flex items-center rounded-full border border-[#A6C9CE] bg-white px-1 py-0.5 shadow-2xs">
-                <button
-                  type="button"
-                  onClick={() => setCurrentMonday((m) => addDays(m, -7))}
-                  className="rounded-full p-1 text-[#274D54] transition-colors hover:bg-[#EAF8F8] hover:text-[#0F4C54]"
-                  aria-label="Tuần trước"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentMonday(SAMPLE_WEEK_MONDAY)}
-                  className="px-2.5 py-0.5 text-xs font-bold text-[#0F2C30] hover:text-[#0F4C54]"
-                >
-                  Tuần
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCurrentMonday((m) => addDays(m, 7))}
-                  className="rounded-full p-1 text-[#274D54] transition-colors hover:bg-[#EAF8F8] hover:text-[#0F4C54]"
-                  aria-label="Tuần sau"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
+        <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-3.5">
+            {/* < [📅 Tuần v] > Pill */}
+            <div
+              ref={weekMenuRef}
+              className="no-print relative inline-flex items-center gap-1 rounded-full border border-[#B8D2D6] bg-white/85 p-1 shadow-2xs"
+            >
+              <button
+                type="button"
+                onClick={() => setCurrentMonday((m) => addDays(m, -7))}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#274D54] transition-colors hover:bg-[#EAF8F8] hover:text-[#0F4C54]"
+                aria-label="Tuần trước"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
 
-              <h1 className="font-mono-tabular text-2xl font-bold tracking-tight text-[#0F4C54] sm:text-[26px]">
-                Xếp ca {weekRangeLabel}
-              </h1>
+              <button
+                type="button"
+                onClick={() => setWeekMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-2 rounded-full border border-[#C8DFE3] bg-white px-3.5 py-1.5 text-sm font-bold text-[#0F2C30] shadow-2xs transition-colors hover:border-[#8ABAC0] hover:bg-[#F5FAFB]"
+                aria-expanded={weekMenuOpen}
+                aria-haspopup="listbox"
+              >
+                <Calendar className="h-4 w-4 text-[#19ABB5]" />
+                <span>Tuần</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#274D54]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCurrentMonday((m) => addDays(m, 7))}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#274D54] transition-colors hover:bg-[#EAF8F8] hover:text-[#0F4C54]"
+                aria-label="Tuần sau"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+
+              {weekMenuOpen && (
+                <div
+                  role="listbox"
+                  className="absolute top-full left-0 z-30 mt-2 w-64 rounded-xl border border-[#B8D2D6] bg-white p-1.5 shadow-lg"
+                >
+                  {weekOptions.map((opt) => {
+                    const active = opt.mondayStr === currentMonday;
+                    return (
+                      <button
+                        key={opt.mondayStr}
+                        type="button"
+                        onClick={() => {
+                          setCurrentMonday(opt.mondayStr);
+                          setWeekMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-[#E3F5F7] font-bold text-[#0F4C54]'
+                            : 'text-[#0F2C30] hover:bg-[#F5FAFB]'
+                        }`}
+                      >
+                        <span className="font-mono-tabular">{opt.label}</span>
+                        {opt.isSampleCurrent ? (
+                          <span className="rounded-full bg-[#0F4C54] px-2 py-0.5 text-[10px] font-bold text-white">
+                            Tuần hiện tại
+                          </span>
+                        ) : opt.isTodayWeek ? (
+                          <span className="rounded-full bg-[#DCEFF3] px-2 py-0.5 text-[10px] font-bold text-[#0C4148]">
+                            Hôm nay
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#274D54]">
-              Nhân sự đăng ký giờ rảnh ở tab <strong className="font-bold text-[#0F2C30]">Đăng ký rảnh</strong>. Quản lý bấm <strong className="font-bold text-[#0F2C30]">Xếp ca</strong> để máy xếp theo 6 khung giờ chuẩn (06–10h, 10–14h, 18–22h, 06–14h, 10–18h, 14–22h), rồi chỉnh tay và sao chép sang bảng FOH.
-            </p>
+            <h1 className="font-mono-tabular text-2xl font-bold tracking-tight text-[#0F2C30] sm:text-[26px]">
+              Xếp ca {weekRangeLabel}
+            </h1>
+
+            <button
+              type="button"
+              onClick={() => setCurrentMonday(SAMPLE_WEEK_MONDAY)}
+              className={`no-print inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                isDefaultCurrentWeek
+                  ? 'border-[#96D0D7] bg-[#E3F5F7] text-[#0F4C54]'
+                  : 'border-[#B8D2D6] bg-white text-[#274D54] hover:border-[#72B6BE] hover:bg-[#E3F5F7] hover:text-[#0F4C54]'
+              }`}
+              title="Quay về tuần hiện tại (7–13/12/2026)"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#19ABB5]" />
+              <span>Tuần hiện tại</span>
+            </button>
           </div>
 
           {/* Right Action Buttons */}
           <div className="no-print flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setToastMessage('Trạng thái đồng bộ dữ liệu cục bộ đang bật với team.')}
-              className="inline-flex items-center gap-2 rounded-full border border-[#72B6BE] bg-[#E3F5F7] px-3.5 py-2 text-xs font-bold text-[#0C4148] transition-colors hover:bg-[#D2EFF2] whitespace-nowrap"
-            >
-              <span className="h-2.5 w-2.5 rounded-full bg-[#19ABB5]" />
-              Đã đồng bộ với team
-            </button>
-
             <button
               type="button"
               onClick={() => setStaffModalState({ open: true, editingEmployee: null })}
@@ -614,22 +965,38 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={handleRunAutoSchedule}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] whitespace-nowrap"
+              disabled={isSchedulingAI}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] disabled:cursor-not-allowed disabled:opacity-70 whitespace-nowrap"
             >
-              <Zap className="h-3.5 w-3.5" />
-              Xếp ca
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCopyToFoh}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#A6C9CE] bg-white px-4 py-2 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB] whitespace-nowrap"
-            >
-              <ClipboardCopy className="h-3.5 w-3.5 text-[#274D54]" />
-              Sao chép sang bảng FOH
+              {isSchedulingAI ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {aiScheduleStep === 'reviewing'
+                  ? 'AI đang xem Đăng ký thời gian...'
+                  : aiScheduleStep === 'scheduling'
+                    ? 'AI đang xếp sang Lịch xếp...'
+                    : 'Xếp ca AI'}
+              </span>
             </button>
           </div>
         </header>
+
+        {/* Live 2-Step AI Progress Indicator */}
+        {isSchedulingAI && (
+          <div className="no-print mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-[#8ABAC0] bg-[#E3F5F7] px-4 py-2.5 text-xs font-bold text-[#0F4C54]">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            <span className={aiScheduleStep === 'reviewing' ? 'text-[#0F2C30]' : 'text-[#0F766E]'}>
+              {aiScheduleStep === 'reviewing' ? '1. Đang xem dữ liệu bên Đăng ký thời gian...' : '✓ 1. Đã xem xong Đăng ký thời gian'}
+            </span>
+            <span aria-hidden="true" className="text-[#72B6BE]">→</span>
+            <span className={aiScheduleStep === 'scheduling' ? 'text-[#0F2C30]' : 'text-[#3C6269] opacity-75'}>
+              2. Đang xếp lịch sang trang Lịch xếp...
+            </span>
+          </div>
+        )}
 
         {/* Tabs Navigation */}
         <nav className="no-print mt-5 flex items-center justify-between border-b border-[#B8D2D6]">
@@ -637,7 +1004,7 @@ export const App: React.FC = () => {
             {(
               [
                 { id: 'schedule', label: 'Lịch xếp' },
-                { id: 'availability', label: 'Đăng ký rảnh' },
+                { id: 'availability', label: 'Đăng ký thời gian' },
                 { id: 'staff', label: 'Hồ sơ nhân sự' },
               ] as Array<{ id: ActiveTab; label: string }>
             ).map((tab) => {
@@ -703,7 +1070,9 @@ export const App: React.FC = () => {
                             title={
                               hasUnsavedChanges
                                 ? 'Bấm Lưu để cố định toàn bộ lịch mới'
-                                : `Đã lưu cố định lúc ${savedAt}`
+                                : savedAt
+                                  ? `Đã lưu cố định lúc ${savedAt}`
+                                  : 'Bấm Lưu để cố định lịch làm việc'
                             }
                             className={`hidden md:inline-flex md:absolute md:top-full md:left-5 md:mt-2 z-10 items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                               hasUnsavedChanges
@@ -783,53 +1152,120 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              {/* Stats Summary Strip */}
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-[#B8D2D6] bg-white px-4 py-2.5 text-xs font-medium text-[#274D54]">
-                <div>
-                  Định biên tuần:{' '}
-                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
-                    {formatHoursComma(weekStats.budgetHours, 2)} h
-                  </strong>{' '}
-                  <span className="text-[#274D54]">({weekStats.eventDaysCount} ngày sự kiện)</span>
+              {/* AI Error or Unfillable Role Gap Alert */}
+              {aiError && (
+                <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#E0A899] bg-[#FBECE8] px-4 py-3 text-xs font-semibold text-[#9B1C1C]">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{aiError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAiError(null)}
+                    className="rounded p-0.5 text-[#9B1C1C] hover:bg-[#FADBD2]"
+                    aria-label="Đóng thông báo lỗi"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                <div>
-                  Đã phủ:{' '}
-                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
-                    {formatHoursComma(weekStats.scheduledHours, 2)} h ({weekStats.coveragePercent}%)
-                  </strong>
+              )}
+
+              {aiCoverageGaps.length > 0 && (
+                <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#D99B26] bg-[#FEF3C7] px-4 py-3 text-xs font-semibold text-[#5C3404]">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>Một số ngày chưa đủ nhân sự rảnh cho định biên bắt buộc (2 Host, 1 Booking, 1 Cashier, 1 Shift leader, Server):</span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 pl-5.5">
+                      {aiCoverageGaps.map((g) => (
+                        <span key={g.dateStr}>
+                          <strong>{g.dayLabel}:</strong> {g.missing.join(', ')}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAiCoverageGaps([])}
+                    className="rounded p-0.5 text-[#5C3404] hover:bg-[#FDE68A]"
+                    aria-label="Đóng cảnh báo"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                <div>
-                  Giờ xếp:{' '}
-                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
-                    {formatHoursComma(weekStats.scheduledHours, 2)} h
-                  </strong>
+              )}
+
+              {(aiShortageNotes.length > 0 || aiSummary || aiReviewSummary) && (
+                <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#8ABAC0] bg-[#E3F5F7] px-4 py-3 text-xs font-medium text-[#0C4148]">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 font-bold text-[#0F4C54]">
+                      <Sparkles className="h-4 w-4 shrink-0" />
+                      <span>Kết quả AI đọc Đăng ký thời gian &amp; Xếp ca</span>
+                    </div>
+                    {aiReviewSummary && (
+                      <p className="pl-5.5 text-[#0F2C30]">
+                        <strong className="font-bold">1. Đã xem Đăng ký thời gian:</strong>{' '}
+                        {aiReviewSummary}
+                        {aiTightDays.length > 0 ? ` (${aiTightDays.join('; ')})` : ''}
+                      </p>
+                    )}
+                    {aiSummary && (
+                      <p className="pl-5.5 text-[#0F2C30]">
+                        <strong className="font-bold">2. Đã xếp trang Lịch xếp:</strong>{' '}
+                        {aiSummary}
+                      </p>
+                    )}
+                    {aiShortageNotes.length > 0 && (
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 pl-5.5 font-semibold text-[#0F4C54]">
+                        {aiShortageNotes.map((note, idx) => (
+                          <span key={idx}>• {note}</span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiShortageNotes([]);
+                      setAiReviewSummary(null);
+                      setAiTightDays([]);
+                      setAiSummary(null);
+                    }}
+                    className="rounded p-0.5 text-[#0F4C54] hover:bg-[#C7EEF2]"
+                    aria-label="Đóng ghi chú AI"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                <div>
-                  Xếp lúc{' '}
-                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
-                    {lastScheduledAt}
-                  </strong>
-                </div>
-                <div>
-                  Chỉnh tay đã ghi:{' '}
-                  <strong className="font-mono-tabular font-bold text-[#0F2C30]">
-                    {weekStats.manualLockedCount}
-                  </strong>{' '}
-                  <span className="text-[#274D54]">(khóa khi máy xếp tự động)</span>
-                </div>
-              </div>
+              )}
 
               {/* Filter & Search Row */}
               <div className="no-print flex flex-wrap items-center justify-between gap-3">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F2C30]">
-                  <input
-                    type="checkbox"
-                    checked={hideEmptyEmployees}
-                    onChange={(e) => setHideEmptyEmployees(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#19ABB5]"
-                  />
-                  <span>Ẩn người không có ca trong tuần</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F2C30]">
+                    <input
+                      type="checkbox"
+                      checked={hideEmptyEmployees}
+                      onChange={(e) => setHideEmptyEmployees(e.target.checked)}
+                      className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#19ABB5]"
+                    />
+                    <span>Ẩn người không có ca trong tuần</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowNoShiftByDay((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                      showNoShiftByDay
+                        ? 'border-[#0F4C54] bg-[#0F4C54] text-white shadow-2xs'
+                        : 'border-[#A6C9CE] bg-white text-[#0F2C30] hover:bg-[#F3FAFB]'
+                    }`}
+                  >
+                    <UserX className="h-3.5 w-3.5" />
+                    <span>Người không có ca theo ngày</span>
+                  </button>
+                </div>
 
                 <div className="relative">
                   <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#274D54]" />
@@ -842,6 +1278,132 @@ export const App: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {/* Expandable Panel: Employees Without Shifts By Day */}
+              {showNoShiftByDay && (
+                <div className="no-print rounded-xl border border-[#B8D2D6] bg-white p-4 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D6E7EA] pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#0F2C30]">
+                        Danh sách nhân sự chưa có ca / không có ca làm theo từng ngày
+                      </h3>
+                      <p className="mt-0.5 text-xs font-medium text-[#274D54]">
+                        Bấm vào tên nhân viên để mở hộp thoại xếp ca nhanh cho ngày đó.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowNoShiftByDay(false)}
+                      className="rounded-lg p-1 text-[#274D54] hover:bg-[#F3FAFB] hover:text-[#0F2C30]"
+                      aria-label="Đóng danh sách người không có ca"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                    {noShiftByDaySummary.map(
+                      ({
+                        day,
+                        hasNoOneWorking,
+                        unassignedEmployees,
+                        offEmployees,
+                        totalNoWorkCount,
+                      }) => (
+                        <div
+                          key={day.dateStr}
+                          className={`flex flex-col rounded-lg border p-3 ${
+                            hasNoOneWorking
+                              ? 'border-[#D9531E] bg-[#FFF5F2]'
+                              : 'border-[#C8DFE3] bg-[#F5FAFB]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5 border-b border-[#D6E7EA] pb-2">
+                            <span className="font-mono-tabular text-xs font-bold text-[#0F2C30]">
+                              {day.dayShort} {day.displayDate}
+                            </span>
+                            {hasNoOneWorking ? (
+                              <span className="rounded-full bg-[#B91C1C] px-2 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+                                Không ai có ca
+                              </span>
+                            ) : totalNoWorkCount === 0 ? (
+                              <span className="rounded-full bg-[#A7F3D0] px-2 py-0.5 text-[10px] font-bold text-[#064E3B] whitespace-nowrap">
+                                Đi làm đủ
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-[#DCEFF3] px-2 py-0.5 text-[10px] font-bold text-[#0C4148] whitespace-nowrap">
+                                {totalNoWorkCount} người
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-2.5 flex-1 space-y-2.5 text-xs">
+                            {totalNoWorkCount === 0 ? (
+                              <p className="text-[11px] font-medium text-[#274D54]">
+                                Tất cả nhân sự đều có ca làm trong ngày này.
+                              </p>
+                            ) : (
+                              <>
+                                {unassignedEmployees.length > 0 && (
+                                  <div>
+                                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#8F2D06]">
+                                      Chưa xếp ca ({unassignedEmployees.length})
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      {unassignedEmployees.map((emp) => (
+                                        <button
+                                          key={emp.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setShiftModalState({
+                                              employee: emp,
+                                              day,
+                                              editingShift: null,
+                                            })
+                                          }
+                                          className="rounded-md border border-[#D99B26] bg-[#FDE68A] px-2 py-0.5 text-left text-[11px] font-bold text-[#5C3404] transition-colors hover:brightness-95"
+                                        >
+                                          {emp.name}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {offEmployees.length > 0 && (
+                                  <div>
+                                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#274D54]">
+                                      Nghỉ OFF ({offEmployees.length})
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      {offEmployees.map((emp) => (
+                                        <button
+                                          key={emp.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setShiftModalState({
+                                              employee: emp,
+                                              day,
+                                              editingShift: null,
+                                            })
+                                          }
+                                          className="rounded-md border border-[#A6C9CE] bg-white px-2 py-0.5 text-left text-[11px] font-semibold text-[#0F2C30] transition-colors hover:bg-[#E3F5F7]"
+                                        >
+                                          {emp.name}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Schedule Grid */}
               <ScheduleGrid
@@ -873,10 +1435,21 @@ export const App: React.FC = () => {
             <AvailabilityTab
               employees={employees}
               days={weekDays}
+              currentMonday={currentMonday}
               availability={availability}
+              submittedWeekKeys={submittedWeekKeys}
+              formMetaByEmpWeek={formMetaByEmpWeek}
+              isSyncingForms={isSyncingForms}
+              aiError={aiError}
+              onDismissError={() => setAiError(null)}
+              onPrevWeek={() => setCurrentMonday((m) => addDays(m, -7))}
+              onNextWeek={() => setCurrentMonday((m) => addDays(m, 7))}
               onUpdateAvailability={handleUpdateAvailability}
-              onFillSampleAvailability={handleFillSampleAvailability}
-              onSaveAndRunSchedule={handleRunAutoSchedule}
+              onSyncForms={() => void syncFormSubmissions(false)}
+              onOpenWebForm={() => setFormPreviewOpen(true)}
+              onAddStaff={() =>
+                setStaffModalState({ open: true, editingEmployee: null })
+              }
             />
           )}
 
@@ -942,10 +1515,10 @@ export const App: React.FC = () => {
 
       {confirmState?.type === 'restoreSample' && (
         <ConfirmModal
-          title="Khôi phục dữ liệu mẫu?"
-          description="Thao tác này sẽ đặt lại danh sách nhân sự, giờ rảnh, sự kiện và lịch mẫu tuần 12–18/10/2026 như ban đầu."
-          confirmLabel="Khôi phục"
-          confirmTone="primary"
+          title="Xóa toàn bộ dữ liệu lịch?"
+          description="Thao tác này sẽ xóa toàn bộ danh sách nhân sự, đăng ký thời gian, sự kiện và lịch xếp hiện tại để tự thêm mới từ đầu."
+          confirmLabel="Xóa toàn bộ"
+          confirmTone="danger"
           onConfirm={handleConfirmRestoreSample}
           onCancel={() => setConfirmState(null)}
         />

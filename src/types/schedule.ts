@@ -34,14 +34,23 @@ export interface Employee {
   note?: string;
 }
 
+export interface AvailabilitySlot {
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  role?: ShiftRole;
+}
+
 export interface AvailabilityEntry {
   available: boolean;
   startTime: string; // HH:mm
   endTime: string; // HH:mm
+  role?: ShiftRole;
+  slots?: AvailabilitySlot[];
   note?: string;
 }
 
 export type AvailabilityMap = Record<string, AvailabilityEntry>; // key: `${employeeId}_${dateStr}`
+
 
 export interface DayEvent {
   id: string;
@@ -79,3 +88,19 @@ export interface CellValidation {
   totalHours: number;
   warnings: string[];
 }
+
+export interface FormSubmissionMeta {
+  submittedAt: string;
+  source: string;
+}
+
+export interface FormSubmissionRecord {
+  id: string;
+  employeeId?: string;
+  employeeName: string;
+  weekMonday: string;
+  submittedAt: string;
+  source: string;
+  entriesByDate: Record<string, AvailabilityEntry>;
+}
+

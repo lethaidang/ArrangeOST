@@ -248,3 +248,14 @@ export function createId(prefix = 'id'): string {
   }
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
+
+export function normalizeVietnameseKey(input: string): string {
+  return input
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/Đ/g, 'D')
+    .replace(/\s+/g, ' ');
+}
+

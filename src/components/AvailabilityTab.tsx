@@ -1,45 +1,245 @@
-import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Link2,
+  Plus,
+  RefreshCw,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
 import type {
   AvailabilityEntry,
   AvailabilityMap,
+  ContractType,
   DayColumn,
   Employee,
+  FormSubmissionMeta,
+  ShiftRole,
 } from '../types/schedule';
-import { AVAILABILITY_PRESETS, STANDARD_HOUR_BOUNDARIES } from '../utils/shiftUtils';
+import { formatFullSlashWeekRange } from '../utils/dateUtils';
+import {
+  AVAILABILITY_PRESETS,
+  formatHoursComma,
+  STANDARD_HOUR_BOUNDARIES,
+  timeToMinutes,
+} from '../utils/shiftUtils';
+import { DayRegistrationRow, getNormalizedSlots } from './DayRegistrationRow';
+
+const EXTERNAL_FORM_URL_STORAGE_KEY = 'foh_ops_external_form_url';
 
 interface AvailabilityTabProps {
   employees: Employee[];
   days: DayColumn[];
+  currentMonday: string;
   availability: AvailabilityMap;
+  submittedWeekKeys: Record<string, boolean>;
+  formMetaByEmpWeek: Record<string, FormSubmissionMeta>;
+  isSyncingForms?: boolean;
+  aiError?: string | null;
+  onDismissError?: () => void;
+  onPrevWeek: () => void;
+  onNextWeek: () => void;
   onUpdateAvailability: (
     employeeId: string,
     dateStr: string,
     entry: AvailabilityEntry
   ) => void;
-  onFillSampleAvailability: () => void;
-  onSaveAndRunSchedule: () => void;
+  onSyncForms?: () => void;
+  onOpenWebForm?: () => void;
+  onAddStaff?: () => void;
+}
+
+type ViewMode = 'form' | 'matrix';
+type ContractFilter = 'ALL' | ContractType;
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'NV';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  const secondLast = parts[parts.length - 2][0] ?? '';
+  const last = parts[parts.length - 1][0] ?? '';
+  return `${secondLast}${last}`.toUpperCase();
+}
+
+function getEntryDurationHours(entry: AvailabilityEntry | undefined): number {
+  if (!entry || !entry.available) return 0;
+  const slots = getNormalizedSlots(entry);
+  return slots.reduce((sum, slot) => {
+    const start = timeToMinutes(slot.startTime);
+    const end = timeToMinutes(slot.endTime);
+    return end > start ? sum + (end - start) / 60 : sum;
+  }, 0);
+}
+
+function loadStoredExternalFormUrl(): string {
+  try {
+    return localStorage.getItem(EXTERNAL_FORM_URL_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   employees,
   days,
+  currentMonday,
   availability,
+  submittedWeekKeys,
+  formMetaByEmpWeek,
+  isSyncingForms = false,
+  aiError = null,
+  onDismissError,
+  onPrevWeek,
+  onNextWeek,
   onUpdateAvailability,
-  onFillSampleAvailability,
-  onSaveAndRunSchedule,
+  onSyncForms,
+  onOpenWebForm,
+  onAddStaff,
 }) => {
+  const [viewMode, setViewMode] = useState<ViewMode>('form');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
+    employees[0]?.id ?? ''
+  );
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [contractFilter, setContractFilter] = useState<ContractFilter>('ALL');
+  const [isLinkModalOpen, setIsLinkModalOpen] = useState<boolean>(false);
+  const [copiedField, setCopiedField] = useState<'formLink' | 'webhook' | null>(null);
+  const [externalFormUrl, setExternalFormUrl] = useState<string>(() =>
+    loadStoredExternalFormUrl()
+  );
+  const [showWebhookDetails, setShowWebhookDetails] = useState<boolean>(false);
+
+  // Matrix cell modal state (used in "Bảng tổng hợp đội" mode)
   const [editingCell, setEditingCell] = useState<{
     employee: Employee;
     day: DayColumn;
   } | null>(null);
-
   const [modalAvailable, setModalAvailable] = useState<boolean>(true);
   const [modalStart, setModalStart] = useState<string>('06:00');
   const [modalEnd, setModalEnd] = useState<string>('14:00');
   const [modalNote, setModalNote] = useState<string>('');
 
-  const openEditor = (employee: Employee, day: DayColumn) => {
+  const selectedEmployee = useMemo(() => {
+    return (
+      employees.find((emp) => emp.id === selectedEmployeeId) ?? employees[0] ?? null
+    );
+  }, [employees, selectedEmployeeId]);
+
+  const filteredEmployees = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return employees.filter((emp) => {
+      if (contractFilter !== 'ALL' && emp.contractType !== contractFilter) {
+        return false;
+      }
+      if (q && !emp.name.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [employees, searchQuery, contractFilter]);
+
+  const getRawEntry = (
+    employeeId: string,
+    dateStr: string
+  ): AvailabilityEntry | undefined => {
+    return availability[`${employeeId}_${dateStr}`];
+  };
+
+  const getDefaultRoleForEmployee = (emp: Employee | null): ShiftRole => {
+    const first = emp?.skills.find((s) => s !== 'OFF');
+    return first ?? 'Server';
+  };
+
+  const getEmployeeWeekStats = (employeeId: string) => {
+    let workingDays = 0;
+    let offDays = 0;
+    let unregisteredDays = 0;
+    let totalShifts = 0;
+    let totalHours = 0;
+
+    for (const day of days) {
+      const raw = getRawEntry(employeeId, day.dateStr);
+      if (!raw) {
+        unregisteredDays++;
+        continue;
+      }
+      if (raw.available) {
+        workingDays++;
+        totalShifts += getNormalizedSlots(raw).length;
+        totalHours += getEntryDurationHours(raw);
+      } else {
+        offDays++;
+      }
+    }
+
+    return {
+      workingDays,
+      offDays,
+      unregisteredDays,
+      totalShifts,
+      totalHours,
+    };
+  };
+
+  const activeStats = selectedEmployee
+    ? getEmployeeWeekStats(selectedEmployee.id)
+    : null;
+
+  const weekLabel = useMemo(
+    () => formatFullSlashWeekRange(currentMonday),
+    [currentMonday]
+  );
+
+  const handleSelectEmployee = (empId: string) => {
+    setSelectedEmployeeId(empId);
+  };
+
+  const activeFormMeta = selectedEmployee
+    ? formMetaByEmpWeek[`${selectedEmployee.id}_${currentMonday}`]
+    : undefined;
+
+  const standaloneFormUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/form`
+      : '/form';
+  const webhookUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/form-submissions`
+      : '/api/form-submissions';
+  const effectiveShareUrl = externalFormUrl.trim() || standaloneFormUrl;
+
+  const handleCopyText = async (field: 'formLink' | 'webhook', value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleExternalUrlChange = (val: string) => {
+    setExternalFormUrl(val);
+    try {
+      if (val.trim()) {
+        localStorage.setItem(EXTERNAL_FORM_URL_STORAGE_KEY, val);
+      } else {
+        localStorage.removeItem(EXTERNAL_FORM_URL_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  // Matrix editor handlers
+  const openMatrixEditor = (employee: Employee, day: DayColumn) => {
     const key = `${employee.id}_${day.dateStr}`;
     const existing = availability[key];
     setEditingCell({ employee, day });
@@ -65,122 +265,485 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
     }
   };
 
-  const handleSaveCell = (e: React.FormEvent) => {
+  const handleSaveMatrixCell = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCell) return;
-    onUpdateAvailability(editingCell.employee.id, editingCell.day.dateStr, {
-      available: modalAvailable,
-      startTime: modalAvailable ? modalStart : '00:00',
-      endTime: modalAvailable ? modalEnd : '00:00',
-      note: modalNote.trim() || undefined,
-    });
+    const role = getDefaultRoleForEmployee(editingCell.employee);
+    onUpdateAvailability(
+      editingCell.employee.id,
+      editingCell.day.dateStr,
+      modalAvailable
+        ? {
+            available: true,
+            startTime: modalStart,
+            endTime: modalEnd,
+            role,
+            slots: [{ startTime: modalStart, endTime: modalEnd, role }],
+            note: modalNote.trim() || undefined,
+          }
+        : {
+            available: false,
+            startTime: '00:00',
+            endTime: '00:00',
+            note: modalNote.trim() || undefined,
+          }
+    );
     setEditingCell(null);
   };
 
   return (
     <div className="space-y-4">
-      {/* Top Action Card */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#B8D2D6] bg-white p-5 sm:flex-row sm:items-center">
-        <div>
-          <h2 className="text-base font-bold text-[#0F2C30]">
-            Bảng đăng ký khung giờ rảnh của nhân sự
-          </h2>
-          <p className="mt-1 text-sm leading-relaxed text-[#274D54]">
-            Chọn nhanh theo 6 khung giờ làm chuẩn (06–10h, 10–14h, 18–22h, 06–14h, 10–18h, 14–22h). Thuật toán{' '}
-            <strong className="font-bold text-[#0F2C30]">Xếp ca</strong> sẽ tự động đối chiếu giờ rảnh và kỹ năng của từng bạn.
-          </p>
+      {aiError && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-[#E0A899] bg-[#FBECE8] px-4 py-3 text-xs font-semibold text-[#9B1C1C]">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{aiError}</span>
+          </div>
+          {onDismissError && (
+            <button
+              type="button"
+              onClick={onDismissError}
+              className="rounded p-0.5 text-[#9B1C1C] hover:bg-[#FADBD2]"
+              aria-label="Đóng thông báo lỗi"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Top View Mode Switcher & Simple "Mở form" / "Link website form" Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 rounded-xl border border-[#B8D2D6] bg-[#E8F4F7] p-1">
+          <button
+            type="button"
+            onClick={() => setViewMode('form')}
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+              viewMode === 'form'
+                ? 'bg-white text-[#0F4C54] shadow-2xs'
+                : 'text-[#274D54] hover:text-[#0F2C30]'
+            }`}
+          >
+            Biểu mẫu từng người
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('matrix')}
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+              viewMode === 'matrix'
+                ? 'bg-white text-[#0F4C54] shadow-2xs'
+                : 'text-[#274D54] hover:text-[#0F2C30]'
+            }`}
+          >
+            Bảng tổng hợp đội ({employees.length})
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          {onSyncForms && (
+            <button
+              type="button"
+              onClick={onSyncForms}
+              disabled={isSyncingForms}
+              title="Đồng bộ lịch mới nhất từ Form"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] disabled:opacity-70 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingForms ? 'animate-spin' : ''}`} />
+              <span>Đồng bộ</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={onFillSampleAvailability}
-            className="rounded-lg border border-[#A6C9CE] bg-white px-4 py-2 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F3FAFB] whitespace-nowrap"
+            onClick={() => setIsLinkModalOpen(true)}
+            className="hidden items-center gap-1.5 rounded-xl border border-[#A6C9CE] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] whitespace-nowrap"
+            aria-hidden="true"
           >
-            Điền rảnh mẫu cho tất cả
+            <Link2 className="h-3.5 w-3.5" />
+            <span>Link website form</span>
           </button>
-          <button
-            type="button"
-            onClick={onSaveAndRunSchedule}
-            className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] whitespace-nowrap"
-          >
-            Lưu &amp; Chạy Xếp ca ngay
-          </button>
+
+          {onOpenWebForm && (
+            <button
+              type="button"
+              onClick={onOpenWebForm}
+              className="hidden items-center gap-1.5 rounded-xl bg-[#0D9488] px-4 py-1.5 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-[#0F766E] whitespace-nowrap"
+              aria-hidden="true"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Mở form</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Matrix Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#B8D2D6] bg-white">
-        <table className="w-full min-w-[1040px] border-collapse text-left">
-          <thead>
-            <tr className="border-b border-[#B8D2D6] bg-[#E8F4F7]">
-              <th className="w-[196px] border-r border-[#C8DFE3] px-4 py-3 text-xs font-bold text-[#0F2C30]">
-                Nhân sự
-              </th>
-              {days.map((day) => (
-                <th
-                  key={day.dateStr}
-                  className="font-mono-tabular min-w-[125px] border-r border-[#C8DFE3] px-3 py-3 text-left text-xs font-bold text-[#0F2C30] last:border-r-0"
+      {viewMode === 'form' ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[330px_minmax(0,1fr)] lg:items-start">
+          {/* Left Multi-Person Directory Container */}
+          <aside className="rounded-2xl border border-[#B8D2D6] bg-white p-4 shadow-xs">
+            <div className="flex items-center justify-between gap-2 pb-3">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#0F4C54]" />
+                <h2 className="text-sm font-bold text-[#0F2C30]">
+                  Danh sách nhân sự
+                </h2>
+                <span className="font-mono-tabular text-xs font-semibold text-[#3C6269]">
+                  · {employees.length} người
+                </span>
+              </div>
+              {onAddStaff && (
+                <button
+                  type="button"
+                  onClick={onAddStaff}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-[#F5FAFB] px-2.5 py-1 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] whitespace-nowrap"
                 >
-                  {day.dayShort} {day.displayDate}
-                </th>
-              ))}
-            </tr>
-          </thead>
+                  <Plus className="h-3.5 w-3.5" />
+                  Thêm
+                </button>
+              )}
+            </div>
 
-          <tbody className="divide-y divide-[#D6E7EA]">
-            {employees.map((emp) => {
-              const skillsSummary = emp.skills.filter((s) => s !== 'OFF').join('/');
-              return (
-                <tr key={emp.id} className="transition-colors hover:bg-[#F5FAFB]">
-                  <td className="border-r border-[#C8DFE3] px-4 py-3 align-middle">
-                    <div className="text-[13px] font-bold uppercase tracking-tight text-[#0F2C30]">
-                      {emp.name}
-                    </div>
-                    <div className="mt-0.5 text-xs font-medium text-[#274D54]">
-                      {emp.contractType} · {skillsSummary || 'Chưa gắn vị trí'}
-                    </div>
-                  </td>
+            {/* Search & Contract Filter */}
+            <div className="space-y-2.5 border-b border-[#DCEBEF] pb-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#3C6269]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm tên nhân sự..."
+                  className="w-full rounded-xl border border-[#C8DFE3] bg-[#F8FCFD] py-2 pr-3 pl-8 text-xs font-medium text-[#0F2C30] placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:bg-white focus:outline-none"
+                />
+              </div>
 
-                  {days.map((day) => {
-                    const entry = availability[`${emp.id}_${day.dateStr}`];
-                    const isAvail = Boolean(entry?.available);
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#EDF6F8] p-1">
+                {(
+                  [
+                    { id: 'ALL', label: `Tất cả (${employees.length})` },
+                    {
+                      id: 'FT',
+                      label: `FT (${employees.filter((e) => e.contractType === 'FT').length})`,
+                    },
+                    {
+                      id: 'PT',
+                      label: `PT (${employees.filter((e) => e.contractType === 'PT').length})`,
+                    },
+                  ] as Array<{ id: ContractFilter; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setContractFilter(item.id)}
+                    className={`rounded-lg py-1 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                      contractFilter === item.id
+                        ? 'bg-white text-[#0F4C54] shadow-2xs'
+                        : 'text-[#274D54] hover:text-[#0F2C30]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                    return (
-                      <td
-                        key={day.dateStr}
-                        className="border-r border-[#C8DFE3] px-2.5 py-2.5 align-middle last:border-r-0"
+            {/* Scrollable Multi-Person List */}
+            <div className="mt-2 max-h-[620px] divide-y divide-[#E4EFF2] overflow-y-auto pr-1">
+              {filteredEmployees.length === 0 ? (
+                <div className="py-8 text-center text-xs font-medium text-[#3C6269]">
+                  Không tìm thấy nhân sự phù hợp.
+                </div>
+              ) : (
+                filteredEmployees.map((emp) => {
+                  const isSelected = selectedEmployee?.id === emp.id;
+                  const stats = getEmployeeWeekStats(emp.id);
+                  const hasAnyData = stats.workingDays + stats.offDays > 0;
+                  const isSubmitted =
+                    Boolean(submittedWeekKeys[`${emp.id}_${currentMonday}`]) ||
+                    hasAnyData;
+
+                  return (
+                    <button
+                      key={emp.id}
+                      type="button"
+                      onClick={() => handleSelectEmployee(emp.id)}
+                      className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
+                        isSelected ? 'bg-[#E3F5F7]' : 'hover:bg-[#F5FAFB]'
+                      }`}
+                    >
+                      <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                          isSelected
+                            ? 'bg-[#0F4C54] text-white'
+                            : 'bg-[#DCEFF3] text-[#0F4C54]'
+                        }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => openEditor(emp, day)}
-                          title={entry?.note || undefined}
-                          className={`w-full rounded-lg px-2.5 py-2 text-center text-xs transition-colors ${
-                            isAvail
-                              ? 'border-2 border-[#2CB1BF] bg-[#D1F2F5] font-bold text-[#0A3F46] hover:bg-[#BFEAED]'
-                              : 'border border-[#B5CBD0] bg-[#E1ECEE] font-semibold text-[#274D54] hover:bg-[#D4E2E5]'
-                          }`}
-                        >
-                          <div className={isAvail ? 'font-mono-tabular whitespace-nowrap' : 'whitespace-nowrap'}>
-                            {isAvail ? `${entry.startTime}–${entry.endTime}` : 'Bận / OFF'}
-                          </div>
-                          {entry?.note && (
-                            <div className="mt-0.5 truncate text-[11px] font-medium italic">
-                              {entry.note}
-                            </div>
-                          )}
-                        </button>
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                        {getInitials(emp.name)}
+                      </div>
 
-      {/* Availability Edit Modal */}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-bold uppercase tracking-tight text-[#0F2C30]">
+                            {emp.name}
+                          </span>
+                          {isSubmitted ? (
+                            <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-bold text-[#0F766E]">
+                              <Check className="h-3 w-3" />
+                              Đã gửi
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[11px] font-semibold text-[#64748B]">
+                              Chưa gửi form
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-medium text-[#274D54]">
+                          <span>{emp.contractType}</span>
+                          <span aria-hidden="true">·</span>
+                          {hasAnyData ? (
+                            <>
+                              <span className="font-mono-tabular">
+                                {stats.totalShifts} ca / {stats.offDays} OFF
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular font-semibold text-[#0F4C54]">
+                                {formatHoursComma(
+                                  stats.totalHours,
+                                  stats.totalHours % 1 === 0 ? 0 : 1
+                                )}
+                                h
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[#64748B]">Chưa có lịch tuần này</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          {/* Right Individual Time Registration Card */}
+          {selectedEmployee && activeStats ? (
+            <div className="rounded-2xl border border-[#B8D2D6] bg-white p-5 shadow-xs sm:p-7">
+              {/* Card Title + Week Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4EFF2] pb-4">
+                <h2 className="text-lg font-extrabold uppercase tracking-tight text-[#0F2C30] sm:text-xl">
+                  ĐĂNG KÝ LỊCH LÀM VIỆC
+                </h2>
+
+                <div className="inline-flex items-center gap-1 rounded-full border border-[#B8D2D6] bg-[#F8FCFD] px-1.5 py-1">
+                  <button
+                    type="button"
+                    onClick={onPrevWeek}
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#274D54] transition-colors hover:bg-[#E3F5F7] hover:text-[#0F4C54]"
+                    aria-label="Tuần trước"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="font-mono-tabular px-2 text-xs font-bold text-[#0F2C30] whitespace-nowrap sm:text-[13px]">
+                    Tuần: {weekLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onNextWeek}
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#274D54] transition-colors hover:bg-[#E3F5F7] hover:text-[#0F4C54]"
+                    aria-label="Tuần sau"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Employee Profile Header Row */}
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-[#A6D6DC] bg-[#E3F5F7] text-sm font-extrabold text-[#0F4C54]">
+                    {getInitials(selectedEmployee.name)}
+                  </div>
+                  <div>
+                    <div className="text-base font-extrabold uppercase tracking-tight text-[#0F2C30]">
+                      {selectedEmployee.name}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-[#3C6269]">
+                      <span>{selectedEmployee.contractType}</span>
+                      <span aria-hidden="true">•</span>
+                      <span>
+                        {selectedEmployee.skills
+                          .filter((s) => s !== 'OFF')
+                          .join('/') || 'Nhân sự FOH'}
+                      </span>
+                      <span aria-hidden="true">•</span>
+                      <span className="font-mono-tabular">
+                        {activeStats.workingDays} ngày làm
+                      </span>
+                      <span aria-hidden="true">•</span>
+                      <span className="font-mono-tabular">
+                        {activeStats.offDays} ngày OFF
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeFormMeta && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#8ABAC0] bg-[#E3F5F7] px-2.5 py-1 text-[11px] font-bold text-[#0F4C54]">
+                      <Check className="h-3 w-3" />
+                      Đã nhận từ form ({activeFormMeta.submittedAt})
+                    </span>
+                  )}
+                  {selectedEmployee.note && (
+                    <div className="text-xs font-medium italic text-[#3C6269]">
+                      Ghi chú hồ sơ: {selectedEmployee.note}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 7-Day Multi-Shift Schedule Rows */}
+              <div className="mt-5 space-y-2.5">
+                {days.map((day) => (
+                  <DayRegistrationRow
+                    key={day.dateStr}
+                    day={day}
+                    entry={getRawEntry(selectedEmployee.id, day.dateStr)}
+                    defaultRole={getDefaultRoleForEmployee(selectedEmployee)}
+                    onChange={(nextEntry) =>
+                      onUpdateAvailability(selectedEmployee.id, day.dateStr, nextEntry)
+                    }
+                  />
+                ))}
+              </div>
+
+              {/* Weekly Summary: Hours, Work Shifts, and OFF */}
+              <div className="mt-5 rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] px-4 py-3 text-sm font-medium text-[#274D54]">
+                <p className="font-mono-tabular">
+                  Số giờ làm:{' '}
+                  <strong className="font-extrabold text-[#0D9488]">
+                    {formatHoursComma(
+                      activeStats.totalHours,
+                      activeStats.totalHours % 1 === 0 ? 0 : 1
+                    )}{' '}
+                    giờ
+                  </strong>{' '}
+                  <span aria-hidden="true">•</span>{' '}
+                  <strong className="font-bold text-[#0F2C30]">
+                    {activeStats.totalShifts} ca đi làm
+                  </strong>{' '}
+                  <span aria-hidden="true">•</span>{' '}
+                  <strong className="font-bold text-[#0F2C30]">
+                    {activeStats.offDays} OFF
+                  </strong>
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#B8D2D6] bg-white p-8 text-center text-sm font-medium text-[#274D54]">
+              Chưa có nhân sự nào trong danh sách. Hãy bấm Thêm người để bắt đầu.
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Matrix Overview Table ("Bảng tổng hợp đội") */
+        <div className="overflow-x-auto rounded-2xl border border-[#B8D2D6] bg-white shadow-xs">
+          <table className="w-full min-w-[1040px] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-[#B8D2D6] bg-[#E8F4F7]">
+                <th className="w-[210px] border-r border-[#C8DFE3] px-4 py-3 text-xs font-bold text-[#0F2C30]">
+                  Nhân sự ({employees.length})
+                </th>
+                {days.map((day) => (
+                  <th
+                    key={day.dateStr}
+                    className="font-mono-tabular min-w-[125px] border-r border-[#C8DFE3] px-3 py-3 text-left text-xs font-bold text-[#0F2C30] last:border-r-0"
+                  >
+                    {day.dayShort} {day.displayDate}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+
+            <tbody className="divide-y divide-[#D6E7EA]">
+              {employees.map((emp) => {
+                const skillsSummary = emp.skills.filter((s) => s !== 'OFF').join('/');
+                return (
+                  <tr key={emp.id} className="transition-colors hover:bg-[#F5FAFB]">
+                    <td className="border-r border-[#C8DFE3] px-4 py-3 align-middle">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectEmployee(emp.id);
+                          setViewMode('form');
+                        }}
+                        className="text-left group"
+                      >
+                        <div className="text-[13px] font-bold uppercase tracking-tight text-[#0F2C30] group-hover:text-[#0F4C54] group-hover:underline">
+                          {emp.name}
+                        </div>
+                        <div className="mt-0.5 text-xs font-medium text-[#274D54]">
+                          {emp.contractType} · {skillsSummary || 'Chưa gắn vị trí'}
+                        </div>
+                      </button>
+                    </td>
+
+                    {days.map((day) => {
+                      const entry = availability[`${emp.id}_${day.dateStr}`];
+                      const isUnsubmitted = !entry;
+                      const isAvail = Boolean(entry?.available);
+                      const slots = entry ? getNormalizedSlots(entry) : [];
+
+                      return (
+                        <td
+                          key={day.dateStr}
+                          className="border-r border-[#C8DFE3] px-2.5 py-2.5 align-middle last:border-r-0"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openMatrixEditor(emp, day)}
+                            title={entry?.note || undefined}
+                            className={`w-full rounded-lg px-2.5 py-2 text-center text-xs transition-colors ${
+                              isUnsubmitted
+                                ? 'border border-dashed border-[#B8D2D6] bg-white font-semibold text-[#64748B] hover:border-[#0F4C54] hover:bg-[#F5FAFB]'
+                                : isAvail
+                                  ? 'border-2 border-[#2CB1BF] bg-[#D1F2F5] font-bold text-[#0A3F46] hover:bg-[#BFEAED]'
+                                  : 'border border-[#B5CBD0] bg-[#E1ECEE] font-semibold text-[#274D54] hover:bg-[#D4E2E5]'
+                            }`}
+                          >
+                            {isUnsubmitted ? (
+                              <div className="whitespace-nowrap">Chưa gửi form</div>
+                            ) : isAvail ? (
+                              <div className="space-y-0.5">
+                                {slots.map((sl, idx) => (
+                                  <div key={idx} className="font-mono-tabular whitespace-nowrap">
+                                    {sl.startTime}–{sl.endTime}
+                                    {sl.role ? ` · ${sl.role}` : ''}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="whitespace-nowrap">Bận / OFF</div>
+                            )}
+                            {entry?.note && (
+                              <div className="mt-0.5 truncate text-[11px] font-medium italic">
+                                {entry.note}
+                              </div>
+                            )}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Matrix Cell Edit Modal */}
       {editingCell && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A3F46]/45 p-4"
@@ -195,10 +758,11 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
             <div className="flex items-start justify-between gap-3 border-b border-[#D6E7EA] pb-4">
               <div>
                 <h3 className="text-base font-bold text-[#0F4C54]">
-                  Đăng ký giờ rảnh
+                  Đăng ký thời gian làm việc
                 </h3>
                 <p className="mt-0.5 text-xs font-semibold text-[#274D54]">
-                  {editingCell.employee.name} · {editingCell.day.dayFull} ({editingCell.day.displayDate})
+                  {editingCell.employee.name} · {editingCell.day.dayFull} (
+                  {editingCell.day.displayDate})
                 </p>
               </div>
               <button
@@ -211,7 +775,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveCell} className="mt-4 space-y-4">
+            <form onSubmit={handleSaveMatrixCell} className="mt-4 space-y-4">
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -222,14 +786,14 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                       : 'border-[#A6C9CE] bg-white text-[#274D54] hover:bg-[#F3FAFB]'
                   }`}
                 >
-                  Có thể đi làm (Rảnh)
+                  Có thể đi làm
                 </button>
                 <button
                   type="button"
                   onClick={() => setModalAvailable(false)}
                   className={`rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
                     !modalAvailable
-                      ? 'border-[#33464B] bg-[#4A6268] text-white'
+                      ? 'border-[#B93822] bg-[#B93822] text-white'
                       : 'border-[#A6C9CE] bg-white text-[#274D54] hover:bg-[#F3FAFB]'
                   }`}
                 >
@@ -271,7 +835,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#0F2C30]">
-                        Rảnh từ
+                        Từ giờ
                       </label>
                       <select
                         value={modalStart}
@@ -279,7 +843,8 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                           const nextStart = e.target.value;
                           setModalStart(nextStart);
                           if (modalEnd <= nextStart) {
-                            const nextIdx = STANDARD_HOUR_BOUNDARIES.indexOf(nextStart) + 1;
+                            const nextIdx =
+                              STANDARD_HOUR_BOUNDARIES.indexOf(nextStart) + 1;
                             if (nextIdx < STANDARD_HOUR_BOUNDARIES.length) {
                               setModalEnd(STANDARD_HOUR_BOUNDARIES[nextIdx]);
                             }
@@ -296,18 +861,20 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#0F2C30]">
-                        Đến
+                        Đến giờ
                       </label>
                       <select
                         value={modalEnd}
                         onChange={(e) => setModalEnd(e.target.value)}
                         className="font-mono-tabular mt-1.5 w-full rounded-lg border border-[#8FBAC0] bg-white px-3 py-2 text-sm font-semibold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none"
                       >
-                        {STANDARD_HOUR_BOUNDARIES.filter((t) => t > modalStart).map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
+                        {STANDARD_HOUR_BOUNDARIES.filter((t) => t > modalStart).map(
+                          (t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
+                          )
+                        )}
                       </select>
                     </div>
                   </div>
@@ -322,7 +889,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   rows={2}
                   value={modalNote}
                   onChange={(e) => setModalNote(e.target.value)}
-                  placeholder="Ví dụ: Có thể nhận thêm ca tối, bận học buổi sáng..."
+                  placeholder="Ví dụ: Có thể nhận thêm ca tối, nghỉ tuần..."
                   className="mt-1.5 w-full resize-none rounded-lg border border-[#8FBAC0] px-3 py-2 text-sm font-medium text-[#0F2C30] placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:outline-none"
                 />
               </div>
@@ -343,6 +910,160 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Website Form Link Modal */}
+      {isLinkModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A3F46]/45 p-4"
+          onClick={() => setIsLinkModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-[#B8D2D6] bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#D6E7EA] pb-4">
+              <div>
+                <h3 className="text-base font-extrabold text-[#0F4C54]">
+                  Link Website điền Form (tách riêng)
+                </h3>
+                <p className="mt-1 text-xs font-medium text-[#274D54]">
+                  Trang form được tách thành một website riêng biệt để gửi cho nhân viên điền mà không hiện bảng điều phối.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsLinkModalOpen(false)}
+                className="rounded-lg p-1 text-[#274D54] hover:bg-[#F3FAFB] hover:text-[#0F2C30]"
+                aria-label="Đóng"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {/* Dedicated Separate Form Website Link */}
+              <div className="rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#0F2C30]">
+                    Link website điền form riêng
+                  </span>
+                  <a
+                    href={effectiveShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#0D9488] hover:underline"
+                  >
+                    <span>Mở website khác</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={effectiveShareUrl}
+                    className="font-mono-tabular flex-1 rounded-lg border border-[#C8DFE3] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2C30]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('formLink', effectiveShareUrl)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] hover:bg-[#E3F5F7]"
+                  >
+                    {copiedField === 'formLink' ? (
+                      <Check className="h-3.5 w-3.5 text-[#0F766E]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedField === 'formLink' ? 'Đã chép' : 'Sao chép'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Custom External Form Website URL Override */}
+              <div className="rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] p-3.5">
+                <label className="block text-xs font-bold text-[#0F2C30]">
+                  Hoặc điền link website form khác của bạn (tùy chọn)
+                </label>
+                <input
+                  type="url"
+                  value={externalFormUrl}
+                  onChange={(e) => handleExternalUrlChange(e.target.value)}
+                  placeholder={standaloneFormUrl}
+                  className="mt-2 w-full rounded-lg border border-[#C8DFE3] bg-white px-3 py-2 text-xs font-medium text-[#0F2C30] placeholder:text-[#64748B] focus:border-[#0D9488] focus:outline-none"
+                />
+                <p className="mt-1.5 text-[11px] font-medium text-[#3C6269]">
+                  Để trống nếu dùng trực tiếp trang form riêng tích hợp tại <span className="font-mono-tabular font-bold">/form</span>.
+                </p>
+              </div>
+
+              {/* Collapsible Webhook API */}
+              <div className="rounded-xl border border-[#DCEBEF] bg-white">
+                <button
+                  type="button"
+                  onClick={() => setShowWebhookDetails((prev) => !prev)}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-bold text-[#274D54] hover:text-[#0F2C30]"
+                >
+                  <span>Địa chỉ API Webhook nhận dữ liệu từ web ngoài</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${
+                      showWebhookDetails ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {showWebhookDetails && (
+                  <div className="border-t border-[#DCEBEF] px-3.5 py-3">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={webhookUrl}
+                        className="font-mono-tabular flex-1 rounded-lg border border-[#C8DFE3] bg-[#F8FCFD] px-3 py-1.5 text-xs font-semibold text-[#0F2C30]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText('webhook', webhookUrl)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] hover:bg-[#E3F5F7]"
+                      >
+                        {copiedField === 'webhook' ? (
+                          <Check className="h-3.5 w-3.5 text-[#0F766E]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedField === 'webhook' ? 'Đã chép' : 'Sao chép'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              {onOpenWebForm && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsLinkModalOpen(false);
+                    onOpenWebForm();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D9488] bg-[#E3F5F7] px-4 py-2 text-xs font-bold text-[#0F766E] hover:bg-[#D1F2F5]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Mở form ngay
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsLinkModalOpen(false)}
+                className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white hover:bg-[#093338]"
+              >
+                Xong
+              </button>
+            </div>
           </div>
         </div>
       )}

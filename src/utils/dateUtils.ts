@@ -72,6 +72,24 @@ export function formatCompactWeekRange(mondayStr: string): string {
   return `${startD}/${startM}–${endD}/${endM}/${endY}`;
 }
 
+/**
+ * Formats week range like "12/10 – 18/10/2026"
+ */
+export function formatFullSlashWeekRange(mondayStr: string): string {
+  const start = parseISODate(mondayStr);
+  const end = parseISODate(addDays(mondayStr, 6));
+  const startD = start.getDate();
+  const startM = start.getMonth() + 1;
+  const endD = end.getDate();
+  const endM = end.getMonth() + 1;
+  const endY = end.getFullYear();
+
+  if (start.getFullYear() !== end.getFullYear()) {
+    return `${startD}/${startM}/${start.getFullYear()} – ${endD}/${endM}/${endY}`;
+  }
+  return `${startD}/${startM} – ${endD}/${endM}/${endY}`;
+}
+
 export function formatTimestampVN(date: Date): string {
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');

@@ -58,8 +58,15 @@ export const StaffTab: React.FC<StaffTabProps> = ({
           </thead>
 
           <tbody className="divide-y divide-[#D6E7EA]">
-            {employees.map((emp) => {
-              const daysCount = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
+            {employees.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-5 py-10 text-center text-sm font-medium text-[#274D54]">
+                  Chưa có nhân sự nào trong danh sách. Bấm <strong className="font-bold text-[#0F4C54]">Thêm nhân sự mới</strong> để tự thêm nhân viên.
+                </td>
+              </tr>
+            ) : (
+              employees.map((emp) => {
+                const daysCount = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
               return (
                 <tr key={emp.id} className="transition-colors hover:bg-[#F5FAFB]">
                   <td className="px-5 py-3.5 text-[13px] font-bold uppercase tracking-tight text-[#0F2C30]">
@@ -130,7 +137,7 @@ export const StaffTab: React.FC<StaffTabProps> = ({
                   </td>
                 </tr>
               );
-            })}
+            }))}
           </tbody>
         </table>
       </div>

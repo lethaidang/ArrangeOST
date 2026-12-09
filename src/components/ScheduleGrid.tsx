@@ -1,9 +1,9 @@
 import React, { useMemo } from 'react';
 import { AlertCircle, Plus, Users } from 'lucide-react';
 import type { DayColumn, DayEvent, Employee, ShiftEntry, ShiftRole } from '../types/schedule';
+import { TODAY_BUSINESS_DATE } from '../data/initialData';
 import {
   ROLE_CONFIGS,
-  formatHoursComma,
   getShiftDurationHours,
   sortShiftsByTime,
   validateDayShifts,
@@ -126,17 +126,29 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
             {days.map((day) => {
               const dayEvents = eventsByDate.get(day.dateStr) ?? [];
               const hasEvents = dayEvents.length > 0;
+              const isToday = day.dateStr === TODAY_BUSINESS_DATE;
 
               return (
                 <th
                   key={day.dateStr}
-                  className="min-w-[145px] border-r border-[#C8DFE3] px-3 py-2.5 text-left align-top last:border-r-0"
+                  className={`min-w-[145px] border-r border-[#C8DFE3] px-3 py-2.5 text-left align-top last:border-r-0 ${
+                    isToday ? 'bg-[#D7EFF3]' : ''
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono-tabular text-xs font-bold text-[#0F2C30] whitespace-nowrap">
+                      <span
+                        className={`font-mono-tabular text-xs font-bold whitespace-nowrap ${
+                          isToday ? 'text-[#0F4C54]' : 'text-[#0F2C30]'
+                        }`}
+                      >
                         {day.dayShort} {day.displayDate}
                       </span>
+                      {isToday && (
+                        <span className="rounded bg-[#0F4C54] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+                          Hôm nay
+                        </span>
+                      )}
                       {hasEvents && (
                         <span className="rounded-full border border-[#D99B26] bg-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#5C3404] whitespace-nowrap">
                           sự kiện
@@ -195,7 +207,6 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
             </tr>
           ) : (
             filteredEmployees.map((employee) => {
-              const weeklyHours = weeklyHoursByEmployee.totals.get(employee.id) ?? 0;
               const skillsSummary = employee.skills.filter((s) => s !== 'OFF').join('/');
 
               return (
@@ -205,17 +216,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                       {employee.name}
                     </div>
                     <div className="mt-1 text-xs font-medium text-[#274D54]">
-                      {employee.contractType} · {employee.daysPerWeek ?? (employee.contractType === 'FT' ? 6 : 5)} ngày/tuần · {skillsSummary || 'Chưa gắn vị trí'}
-                    </div>
-                    {employee.note && (
-                      <div className="mt-1 text-xs font-medium italic text-[#1E4B52]">
-                        {employee.note}
-                      </div>
-                    )}
-                    <div className="mt-2">
-                      <span className="font-mono-tabular inline-block rounded-md border border-[#9EC6CD] bg-[#DCEFF3] px-2.5 py-0.5 text-xs font-bold text-[#0C4148]">
-                        {formatHoursComma(weeklyHours, 1)}h / {employee.targetHours}h
-                      </span>
+                      {employee.contractType} · {skillsSummary || 'Chưa gắn vị trí'}
                     </div>
                   </td>
 

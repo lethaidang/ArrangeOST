@@ -1,15 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   ExternalLink,
-  Link2,
+  KeyRound,
   Plus,
-  RefreshCw,
   Search,
   Users,
   X,
@@ -23,7 +21,7 @@ import type {
   FormSubmissionMeta,
   ShiftRole,
 } from '../types/schedule';
-import { formatFullSlashWeekRange } from '../utils/dateUtils';
+import { formatFullSlashWeekRange, getVietnamDateISO } from '../utils/dateUtils';
 import {
   AVAILABILITY_PRESETS,
   formatHoursComma,
@@ -32,16 +30,16 @@ import {
 } from '../utils/shiftUtils';
 import { DayRegistrationRow, getNormalizedSlots } from './DayRegistrationRow';
 
-const EXTERNAL_FORM_URL_STORAGE_KEY = 'foh_ops_external_form_url';
-
 interface AvailabilityTabProps {
   employees: Employee[];
   days: DayColumn[];
   currentMonday: string;
+  todayDateStr?: string;
   availability: AvailabilityMap;
   submittedWeekKeys: Record<string, boolean>;
   formMetaByEmpWeek: Record<string, FormSubmissionMeta>;
   isSyncingForms?: boolean;
+  canManage?: boolean;
   aiError?: string | null;
   onDismissError?: () => void;
   onPrevWeek: () => void;
@@ -54,6 +52,9 @@ interface AvailabilityTabProps {
   onSyncForms?: () => void;
   onOpenWebForm?: () => void;
   onAddStaff?: () => void;
+  onQuickAddStaffWithId?: (
+    name: string
+  ) => { ok: boolean; error?: string; employee?: Employee };
 }
 
 type ViewMode = 'form' | 'matrix';
@@ -78,22 +79,16 @@ function getEntryDurationHours(entry: AvailabilityEntry | undefined): number {
   }, 0);
 }
 
-function loadStoredExternalFormUrl(): string {
-  try {
-    return localStorage.getItem(EXTERNAL_FORM_URL_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
 export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   employees,
   days,
   currentMonday,
+  todayDateStr,
   availability,
   submittedWeekKeys,
   formMetaByEmpWeek,
   isSyncingForms = false,
+  canManage = false,
   aiError = null,
   onDismissError,
   onPrevWeek,
@@ -102,19 +97,26 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   onSyncForms,
   onOpenWebForm,
   onAddStaff,
+  onQuickAddStaffWithId,
 }) => {
+  const activeTodayStr = todayDateStr ?? getVietnamDateISO();
   const [viewMode, setViewMode] = useState<ViewMode>('form');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
     employees[0]?.id ?? ''
   );
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [contractFilter, setContractFilter] = useState<ContractFilter>('ALL');
-  const [isLinkModalOpen, setIsLinkModalOpen] = useState<boolean>(false);
-  const [copiedField, setCopiedField] = useState<'formLink' | 'webhook' | null>(null);
-  const [externalFormUrl, setExternalFormUrl] = useState<string>(() =>
-    loadStoredExternalFormUrl()
-  );
-  const [showWebhookDetails, setShowWebhookDetails] = useState<boolean>(false);
+  const [isIdTableModalOpen, setIsIdTableModalOpen] = useState<boolean>(false);
+  const [quickStaffName, setQuickStaffName] = useState<string>('');
+  const [quickStaffError, setQuickStaffError] = useState<string | null>(null);
+  const [copiedStaffId, setCopiedStaffId] = useState<string | null>(null);
+  const [copiedAllIds, setCopiedAllIds] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!canManage) {
+      setIsIdTableModalOpen(false);
+    }
+  }, [canManage]);
 
   // Matrix cell modal state (used in "Bảng tổng hợp đội" mode)
   const [editingCell, setEditingCell] = useState<{
@@ -125,6 +127,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   const [modalStart, setModalStart] = useState<string>('06:00');
   const [modalEnd, setModalEnd] = useState<string>('14:00');
   const [modalNote, setModalNote] = useState<string>('');
+  const [modalRole, setModalRole] = useState<ShiftRole | undefined>(undefined);
 
   const selectedEmployee = useMemo(() => {
     return (
@@ -154,7 +157,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
 
   const getDefaultRoleForEmployee = (emp: Employee | null): ShiftRole => {
     const first = emp?.skills.find((s) => s !== 'OFF');
-    return first ?? 'Server';
+    return first ?? 'Service';
   };
 
   const getEmployeeWeekStats = (employeeId: string) => {
@@ -205,37 +208,43 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
     ? formMetaByEmpWeek[`${selectedEmployee.id}_${currentMonday}`]
     : undefined;
 
-  const standaloneFormUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/form`
-      : '/form';
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/form-submissions`
-      : '/api/form-submissions';
-  const effectiveShareUrl = externalFormUrl.trim() || standaloneFormUrl;
-
-  const handleCopyText = async (field: 'formLink' | 'webhook', value: string) => {
+  const handleCopyStaffCode = async (emp: Employee) => {
+    if (!emp.staffCode) return;
     try {
-      await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      window.setTimeout(() => setCopiedField(null), 2000);
+      await navigator.clipboard.writeText(emp.staffCode);
+      setCopiedStaffId(emp.id);
+      window.setTimeout(() => {
+        setCopiedStaffId((prev) => (prev === emp.id ? null : prev));
+      }, 2000);
     } catch {
       // Ignore clipboard failures
     }
   };
 
-  const handleExternalUrlChange = (val: string) => {
-    setExternalFormUrl(val);
+  const handleCopyAllStaffCodes = async () => {
+    if (employees.length === 0) return;
+    const text = employees
+      .map((emp, idx) => `${idx + 1}. ${emp.name} — ID: ${emp.staffCode}`)
+      .join('\n');
     try {
-      if (val.trim()) {
-        localStorage.setItem(EXTERNAL_FORM_URL_STORAGE_KEY, val);
-      } else {
-        localStorage.removeItem(EXTERNAL_FORM_URL_STORAGE_KEY);
-      }
+      await navigator.clipboard.writeText(text);
+      setCopiedAllIds(true);
+      window.setTimeout(() => setCopiedAllIds(false), 2200);
     } catch {
-      // Ignore storage error
+      // Ignore clipboard failures
     }
+  };
+
+  const handleQuickAddStaffSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onQuickAddStaffWithId) return;
+    const res = onQuickAddStaffWithId(quickStaffName);
+    if (!res.ok) {
+      setQuickStaffError(res.error ?? 'Không thể thêm nhân sự.');
+      return;
+    }
+    setQuickStaffName('');
+    setQuickStaffError(null);
   };
 
   // Matrix editor handlers
@@ -244,16 +253,21 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
     const existing = availability[key];
     setEditingCell({ employee, day });
     setModalNote(existing?.note ?? '');
+    setModalRole(existing?.slots?.[0]?.role ?? existing?.role);
     if (existing && existing.available) {
       setModalAvailable(true);
-      const validStart = STANDARD_HOUR_BOUNDARIES.includes(existing.startTime)
+      const validStart = STANDARD_HOUR_BOUNDARIES.slice(0, -1).includes(existing.startTime)
         ? existing.startTime
         : '06:00';
-      const validEnd = STANDARD_HOUR_BOUNDARIES.includes(existing.endTime)
-        ? existing.endTime
-        : '14:00';
+      const fallbackEnd =
+        STANDARD_HOUR_BOUNDARIES.find((t) => t > validStart) ?? '22:00';
+      const validEnd =
+        STANDARD_HOUR_BOUNDARIES.includes(existing.endTime) &&
+        existing.endTime > validStart
+          ? existing.endTime
+          : fallbackEnd;
       setModalStart(validStart);
-      setModalEnd(validEnd > validStart ? validEnd : '14:00');
+      setModalEnd(validEnd);
     } else if (existing && !existing.available) {
       setModalAvailable(false);
       setModalStart('06:00');
@@ -268,7 +282,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   const handleSaveMatrixCell = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCell) return;
-    const role = getDefaultRoleForEmployee(editingCell.employee);
+    const role = modalRole ?? getDefaultRoleForEmployee(editingCell.employee);
     onUpdateAvailability(
       editingCell.employee.id,
       editingCell.day.dateStr,
@@ -294,7 +308,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
   return (
     <div className="space-y-4">
       {aiError && (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-[#E0A899] bg-[#FBECE8] px-4 py-3 text-xs font-semibold text-[#9B1C1C]">
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-[#E2B4B0] bg-[#FDF2F2] px-4 py-3 text-xs font-semibold text-[#8F2420]">
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{aiError}</span>
@@ -303,7 +317,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
             <button
               type="button"
               onClick={onDismissError}
-              className="rounded p-0.5 text-[#9B1C1C] hover:bg-[#FADBD2]"
+              className="rounded p-0.5 text-[#8F2420] hover:bg-[#F7DCDA]"
               aria-label="Đóng thông báo lỗi"
             >
               <X className="h-3.5 w-3.5" />
@@ -339,42 +353,42 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {onSyncForms && (
+        {canManage && (
+          <div className="flex flex-wrap items-center gap-2">
+            {onSyncForms && (
+              <button
+                type="button"
+                onClick={onSyncForms}
+                disabled={isSyncingForms}
+                title="Đồng bộ lịch mới nhất từ Form"
+                className="inline-flex items-center rounded-xl border border-[#A6C9CE] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] disabled:opacity-70 whitespace-nowrap"
+              >
+                <span>{isSyncingForms ? 'Đang đồng bộ...' : 'Đồng bộ'}</span>
+              </button>
+            )}
+
+            {onOpenWebForm && (
+              <button
+                type="button"
+                onClick={onOpenWebForm}
+                className="inline-flex items-center rounded-xl bg-[#0F4C54] px-4 py-1.5 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-[#093338] whitespace-nowrap"
+              >
+                <span>Mở form</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={onSyncForms}
-              disabled={isSyncingForms}
-              title="Đồng bộ lịch mới nhất từ Form"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] disabled:opacity-70 whitespace-nowrap"
+              onClick={() => {
+                setQuickStaffError(null);
+                setIsIdTableModalOpen(true);
+              }}
+              className="inline-flex items-center rounded-xl border border-[#0F4C54] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F4C54] shadow-2xs transition-colors hover:bg-[#E3F5F7] whitespace-nowrap"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingForms ? 'animate-spin' : ''}`} />
-              <span>Đồng bộ</span>
+              <span>Bảng ID ({employees.length})</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setIsLinkModalOpen(true)}
-            className="hidden items-center gap-1.5 rounded-xl border border-[#A6C9CE] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] whitespace-nowrap"
-            aria-hidden="true"
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            <span>Link website form</span>
-          </button>
-
-          {onOpenWebForm && (
-            <button
-              type="button"
-              onClick={onOpenWebForm}
-              className="hidden items-center gap-1.5 rounded-xl bg-[#0D9488] px-4 py-1.5 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-[#0F766E] whitespace-nowrap"
-              aria-hidden="true"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>Mở form</span>
-            </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {viewMode === 'form' ? (
@@ -391,7 +405,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   · {employees.length} người
                 </span>
               </div>
-              {onAddStaff && (
+              {canManage && onAddStaff && (
                 <button
                   type="button"
                   onClick={onAddStaff}
@@ -486,12 +500,12 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                             {emp.name}
                           </span>
                           {isSubmitted ? (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-bold text-[#0F766E]">
+                            <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-bold text-[#0F4C54]">
                               <Check className="h-3 w-3" />
                               Đã gửi
                             </span>
                           ) : (
-                            <span className="shrink-0 text-[11px] font-semibold text-[#64748B]">
+                            <span className="shrink-0 text-[11px] font-semibold text-[#4C6E75]">
                               Chưa gửi form
                             </span>
                           )}
@@ -515,7 +529,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                               </span>
                             </>
                           ) : (
-                            <span className="text-[#64748B]">Chưa có lịch tuần này</span>
+                            <span className="text-[#4C6E75]">Chưa có lịch tuần này</span>
                           )}
                         </div>
                       </div>
@@ -607,10 +621,11 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
               <div className="mt-5 space-y-2.5">
                 {days.map((day) => (
                   <DayRegistrationRow
-                    key={day.dateStr}
+                    key={`${selectedEmployee.id}_${day.dateStr}`}
                     day={day}
                     entry={getRawEntry(selectedEmployee.id, day.dateStr)}
                     defaultRole={getDefaultRoleForEmployee(selectedEmployee)}
+                    todayDateStr={activeTodayStr}
                     onChange={(nextEntry) =>
                       onUpdateAvailability(selectedEmployee.id, day.dateStr, nextEntry)
                     }
@@ -622,7 +637,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
               <div className="mt-5 rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] px-4 py-3 text-sm font-medium text-[#274D54]">
                 <p className="font-mono-tabular">
                   Số giờ làm:{' '}
-                  <strong className="font-extrabold text-[#0D9488]">
+                  <strong className="font-extrabold text-[#0F4C54]">
                     {formatHoursComma(
                       activeStats.totalHours,
                       activeStats.totalHours % 1 === 0 ? 0 : 1
@@ -655,14 +670,28 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                 <th className="w-[210px] border-r border-[#C8DFE3] px-4 py-3 text-xs font-bold text-[#0F2C30]">
                   Nhân sự ({employees.length})
                 </th>
-                {days.map((day) => (
-                  <th
-                    key={day.dateStr}
-                    className="font-mono-tabular min-w-[125px] border-r border-[#C8DFE3] px-3 py-3 text-left text-xs font-bold text-[#0F2C30] last:border-r-0"
-                  >
-                    {day.dayShort} {day.displayDate}
-                  </th>
-                ))}
+                {days.map((day) => {
+                  const isToday = day.dateStr === activeTodayStr;
+                  return (
+                    <th
+                      key={day.dateStr}
+                      className={`font-mono-tabular min-w-[125px] border-r border-[#C8DFE3] px-3 py-3 text-left text-xs font-bold last:border-r-0 ${
+                        isToday ? 'bg-[#D7EFF3] text-[#0F4C54]' : 'text-[#0F2C30]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span>
+                          {day.dayShort} {day.displayDate}
+                        </span>
+                        {isToday && (
+                          <span className="rounded bg-[#0F4C54] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+                            Hôm nay
+                          </span>
+                        )}
+                      </div>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
 
@@ -706,10 +735,10 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                             title={entry?.note || undefined}
                             className={`w-full rounded-lg px-2.5 py-2 text-center text-xs transition-colors ${
                               isUnsubmitted
-                                ? 'border border-dashed border-[#B8D2D6] bg-white font-semibold text-[#64748B] hover:border-[#0F4C54] hover:bg-[#F5FAFB]'
+                                ? 'border border-dashed border-[#B8D2D6] bg-white font-semibold text-[#4C6E75] hover:border-[#0F4C54] hover:bg-[#F5FAFB]'
                                 : isAvail
-                                  ? 'border-2 border-[#2CB1BF] bg-[#D1F2F5] font-bold text-[#0A3F46] hover:bg-[#BFEAED]'
-                                  : 'border border-[#B5CBD0] bg-[#E1ECEE] font-semibold text-[#274D54] hover:bg-[#D4E2E5]'
+                                  ? 'border-2 border-[#45A7B3] bg-[#D0EFF3] font-bold text-[#0D434A] hover:bg-[#BFE7EC]'
+                                  : 'border border-[#B8CCD0] bg-[#E9F1F3] font-semibold text-[#35494E] hover:bg-[#DCE7EA]'
                             }`}
                           >
                             {isUnsubmitted ? (
@@ -782,7 +811,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   onClick={() => setModalAvailable(true)}
                   className={`rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
                     modalAvailable
-                      ? 'border-2 border-[#0F4C54] bg-[#D1F2F5] text-[#0A3F46]'
+                      ? 'border-2 border-[#0F4C54] bg-[#D0EFF3] text-[#0D434A]'
                       : 'border-[#A6C9CE] bg-white text-[#274D54] hover:bg-[#F3FAFB]'
                   }`}
                 >
@@ -793,7 +822,7 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
                   onClick={() => setModalAvailable(false)}
                   className={`rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
                     !modalAvailable
-                      ? 'border-[#B93822] bg-[#B93822] text-white'
+                      ? 'border-[#35494E] bg-[#4A6268] text-white'
                       : 'border-[#A6C9CE] bg-white text-[#274D54] hover:bg-[#F3FAFB]'
                   }`}
                 >
@@ -914,155 +943,195 @@ export const AvailabilityTab: React.FC<AvailabilityTabProps> = ({
         </div>
       )}
 
-      {/* Standalone Website Form Link Modal */}
-      {isLinkModalOpen && (
+      {/* Staff Name & ID Table Modal */}
+      {isIdTableModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A3F46]/45 p-4"
-          onClick={() => setIsLinkModalOpen(false)}
+          onClick={() => setIsIdTableModalOpen(false)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-[#B8D2D6] bg-white p-6 shadow-xl"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#B8D2D6] bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-[#D6E7EA] pb-4">
-              <div>
-                <h3 className="text-base font-extrabold text-[#0F4C54]">
-                  Link Website điền Form (tách riêng)
-                </h3>
-                <p className="mt-1 text-xs font-medium text-[#274D54]">
-                  Trang form được tách thành một website riêng biệt để gửi cho nhân viên điền mà không hiện bảng điều phối.
-                </p>
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-[#D6E7EA] bg-[#F5FAFB] px-6 py-4">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#9ECAD0] bg-[#E3F5F7] text-[#0F4C54]">
+                  <KeyRound className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F4C54]">
+                    Bảng Tên nhân sự &amp; ID điền Form
+                  </h3>
+                  <p className="mt-0.5 text-xs font-medium text-[#274D54]">
+                    Mỗi ID gồm 8 chữ &amp; số có dấu <code className="font-bold text-[#0F4C54]">-</code> cố định theo từng nhân sự, không thể đổi hay xóa.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setIsLinkModalOpen(false)}
-                className="rounded-lg p-1 text-[#274D54] hover:bg-[#F3FAFB] hover:text-[#0F2C30]"
+                onClick={() => setIsIdTableModalOpen(false)}
+                className="rounded-lg p-1 text-[#274D54] hover:bg-[#E3F5F7] hover:text-[#0F2C30]"
                 aria-label="Đóng"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-4 space-y-4">
-              {/* Dedicated Separate Form Website Link */}
-              <div className="rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#0F2C30]">
-                    Link website điền form riêng
-                  </span>
-                  <a
-                    href={effectiveShareUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-bold text-[#0D9488] hover:underline"
-                  >
-                    <span>Mở website khác</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-                <div className="mt-2 flex items-center gap-2">
+            {/* Quick Add Name & Generate ID Bar */}
+            {onQuickAddStaffWithId && (
+              <form
+                onSubmit={handleQuickAddStaffSubmit}
+                className="border-b border-[#E4EFF2] bg-white px-6 py-3.5"
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <input
                     type="text"
-                    readOnly
-                    value={effectiveShareUrl}
-                    className="font-mono-tabular flex-1 rounded-lg border border-[#C8DFE3] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2C30]"
+                    value={quickStaffName}
+                    onChange={(e) => {
+                      setQuickStaffName(e.target.value);
+                      if (quickStaffError) setQuickStaffError(null);
+                    }}
+                    placeholder="Nhập họ và tên nhân sự mới để tạo ID..."
+                    className="flex-1 rounded-lg border border-[#A6C9CE] bg-[#F8FCFD] px-3.5 py-2 text-xs font-semibold text-[#0F2C30] placeholder:font-normal placeholder:text-[#5B7C82] focus:border-[#0F4C54] focus:bg-white focus:outline-none"
                   />
                   <button
-                    type="button"
-                    onClick={() => handleCopyText('formLink', effectiveShareUrl)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] hover:bg-[#E3F5F7]"
+                    type="submit"
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#0F4C54] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] whitespace-nowrap"
                   >
-                    {copiedField === 'formLink' ? (
-                      <Check className="h-3.5 w-3.5 text-[#0F766E]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{copiedField === 'formLink' ? 'Đã chép' : 'Sao chép'}</span>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Thêm tên &amp; tạo ID</span>
                   </button>
                 </div>
-              </div>
-
-              {/* Custom External Form Website URL Override */}
-              <div className="rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] p-3.5">
-                <label className="block text-xs font-bold text-[#0F2C30]">
-                  Hoặc điền link website form khác của bạn (tùy chọn)
-                </label>
-                <input
-                  type="url"
-                  value={externalFormUrl}
-                  onChange={(e) => handleExternalUrlChange(e.target.value)}
-                  placeholder={standaloneFormUrl}
-                  className="mt-2 w-full rounded-lg border border-[#C8DFE3] bg-white px-3 py-2 text-xs font-medium text-[#0F2C30] placeholder:text-[#64748B] focus:border-[#0D9488] focus:outline-none"
-                />
-                <p className="mt-1.5 text-[11px] font-medium text-[#3C6269]">
-                  Để trống nếu dùng trực tiếp trang form riêng tích hợp tại <span className="font-mono-tabular font-bold">/form</span>.
-                </p>
-              </div>
-
-              {/* Collapsible Webhook API */}
-              <div className="rounded-xl border border-[#DCEBEF] bg-white">
-                <button
-                  type="button"
-                  onClick={() => setShowWebhookDetails((prev) => !prev)}
-                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-bold text-[#274D54] hover:text-[#0F2C30]"
-                >
-                  <span>Địa chỉ API Webhook nhận dữ liệu từ web ngoài</span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${
-                      showWebhookDetails ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-                {showWebhookDetails && (
-                  <div className="border-t border-[#DCEBEF] px-3.5 py-3">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
-                        value={webhookUrl}
-                        className="font-mono-tabular flex-1 rounded-lg border border-[#C8DFE3] bg-[#F8FCFD] px-3 py-1.5 text-xs font-semibold text-[#0F2C30]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText('webhook', webhookUrl)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] hover:bg-[#E3F5F7]"
-                      >
-                        {copiedField === 'webhook' ? (
-                          <Check className="h-3.5 w-3.5 text-[#0F766E]" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{copiedField === 'webhook' ? 'Đã chép' : 'Sao chép'}</span>
-                      </button>
-                    </div>
-                  </div>
+                {quickStaffError && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-[#B4322C]">
+                    {quickStaffError}
+                  </p>
                 )}
+              </form>
+            )}
+
+            {/* Table Body */}
+            <div className="flex-1 overflow-y-auto px-6 py-4">
+              <div className="overflow-x-auto rounded-xl border border-[#B8D2D6]">
+                <table className="w-full min-w-[500px] border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-[#B8D2D6] bg-[#E8F4F7]">
+                      <th className="w-14 px-4 py-3 text-xs font-bold text-[#0F2C30]">STT</th>
+                      <th className="px-4 py-3 text-xs font-bold text-[#0F2C30]">
+                        Tên nhân sự
+                      </th>
+                      <th className="px-4 py-3 text-xs font-bold text-[#0F2C30]">
+                        ID nhân sự (8 chữ &amp; số, có -)
+                      </th>
+                      <th className="px-4 py-3 text-right text-xs font-bold text-[#0F2C30]">
+                        Thao tác
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#D6E7EA]">
+                    {employees.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="px-4 py-8 text-center text-xs font-medium text-[#274D54]"
+                        >
+                          Chưa có nhân sự nào. Nhập họ tên ở ô phía trên rồi bấm{' '}
+                          <strong className="font-bold text-[#0F4C54]">
+                            Thêm tên &amp; tạo ID
+                          </strong>{' '}
+                          để tạo nhanh danh sách.
+                        </td>
+                      </tr>
+                    ) : (
+                      employees.map((emp, idx) => (
+                        <tr
+                          key={`${emp.id}_modal_id`}
+                          className="transition-colors hover:bg-[#F5FAFB]"
+                        >
+                          <td className="font-mono-tabular px-4 py-2.5 text-xs font-bold text-[#274D54]">
+                            {idx + 1}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs font-bold uppercase tracking-tight text-[#0F2C30]">
+                            {emp.name}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span className="font-mono-tabular inline-flex items-center rounded-md border border-[#9ECAD0] bg-[#EAF6F8] px-2.5 py-1 text-xs font-extrabold tracking-wider text-[#0F4C54]">
+                              {emp.staffCode}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyStaffCode(emp)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F2C30] transition-colors hover:bg-[#E3F5F7]"
+                            >
+                              {copiedStaffId === emp.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-[#0E6A52]" />
+                                  <span className="text-[#0E6A52]">Đã chép</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3 text-[#0F4C54]" />
+                                  <span>Chép ID</span>
+                                </>
+                              )}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
 
-            <div className="mt-5 flex items-center justify-end gap-2">
-              {onOpenWebForm && (
+            {/* Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#D6E7EA] bg-[#F8FCFD] px-6 py-3.5">
+              <div>
+                {employees.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAllStaffCodes()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7]"
+                  >
+                    {copiedAllIds ? (
+                      <Check className="h-3.5 w-3.5 text-[#0E6A52]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {copiedAllIds ? 'Đã chép toàn bộ Tên + ID' : 'Sao chép tất cả (Tên + ID)'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {onOpenWebForm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsIdTableModalOpen(false);
+                      onOpenWebForm();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#7BBCC2] bg-[#E3F5F7] px-3.5 py-1.5 text-xs font-bold text-[#0F4C54] hover:bg-[#D0EFF3]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Mở form ngay</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsLinkModalOpen(false);
-                    onOpenWebForm();
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D9488] bg-[#E3F5F7] px-4 py-2 text-xs font-bold text-[#0F766E] hover:bg-[#D1F2F5]"
+                  onClick={() => setIsIdTableModalOpen(false)}
+                  className="rounded-lg bg-[#0F4C54] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#093338]"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Mở form ngay
+                  Đóng
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsLinkModalOpen(false)}
-                className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white hover:bg-[#093338]"
-              >
-                Xong
-              </button>
+              </div>
             </div>
           </div>
         </div>

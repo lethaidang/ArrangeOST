@@ -1,17 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  KeyRound,
   Loader2,
 } from 'lucide-react';
 import type { AvailabilityEntry, Employee, ShiftRole } from '../types/schedule';
 import { addDays, formatFullSlashWeekRange, getWeekDays } from '../utils/dateUtils';
 import {
   formatHoursComma,
-  normalizeVietnameseKey,
+  isValidStaffCode,
+  normalizeStaffCode,
   timeToMinutes,
 } from '../utils/shiftUtils';
 import { DayRegistrationRow, getNormalizedSlots } from './DayRegistrationRow';
@@ -22,6 +26,18 @@ interface PublicScheduleFormProps {
   onSubmittedSuccess?: (employeeName: string) => void;
   onBackToApp?: () => void;
 }
+
+type RosterEmployeeOption = {
+  id: string;
+  name: string;
+  contractType: 'FT' | 'PT';
+  skills: ShiftRole[];
+  targetHours: number;
+  daysPerWeek?: number;
+  staffCode?: string;
+};
+
+type VerificationStatus = 'idle' | 'checking' | 'valid' | 'invalid';
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -34,7 +50,7 @@ function getInitials(name: string): string {
 
 function createInitialEntries(
   mondayStr: string,
-  defaultRole: ShiftRole = 'Server'
+  defaultRole: ShiftRole = 'Service'
 ): Record<string, AvailabilityEntry> {
   const days = getWeekDays(mondayStr);
   const map: Record<string, AvailabilityEntry> = {};
@@ -65,37 +81,152 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
   onSubmittedSuccess,
   onBackToApp,
 }) => {
-  const defaultRoleForEmp = (emp: Employee | null): ShiftRole => {
+  const defaultRoleForEmp = (emp: RosterEmployeeOption | null): ShiftRole => {
     const first = emp?.skills.find((s) => s !== 'OFF');
-    return first ?? 'Server';
+    return first ?? 'Service';
   };
 
+  const [serverRoster, setServerRoster] = useState<RosterEmployeeOption[]>([]);
+  const [isLoadingRoster, setIsLoadingRoster] = useState<boolean>(true);
   const [selectedMonday, setSelectedMonday] = useState<string>(initialMonday);
-  const [fullName, setFullName] = useState<string>('');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('');
+  const [staffCodeInput, setStaffCodeInput] = useState<string>('');
+  const [verificationStatus, setVerificationStatus] = useState<VerificationStatus>('idle');
+  const [verificationError, setVerificationError] = useState<string | null>(null);
   const [entriesByDate, setEntriesByDate] = useState<Record<string, AvailabilityEntry>>(() =>
-    createInitialEntries(initialMonday, 'Server')
+    createInitialEntries(initialMonday, 'Service')
   );
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedBanner, setSubmittedBanner] = useState<string | null>(null);
 
+  useEffect(() => {
+    let cancelled = false;
+    const loadRoster = async () => {
+      try {
+        const res = await fetch('/api/staff-roster');
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          employees?: RosterEmployeeOption[];
+        };
+        if (!cancelled && Array.isArray(data.employees)) {
+          setServerRoster(data.employees);
+        }
+      } catch {
+        // Fallback to employees prop
+      } finally {
+        if (!cancelled) setIsLoadingRoster(false);
+      }
+    };
+    void loadRoster();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const rosterEmployees = useMemo<RosterEmployeeOption[]>(() => {
+    const byId = new Map<string, RosterEmployeeOption>();
+    for (const emp of serverRoster) {
+      byId.set(emp.id, emp);
+    }
+    for (const emp of employees) {
+      byId.set(emp.id, {
+        id: emp.id,
+        name: emp.name,
+        contractType: emp.contractType,
+        skills: emp.skills,
+        targetHours: emp.targetHours,
+        daysPerWeek: emp.daysPerWeek,
+        staffCode: emp.staffCode,
+      });
+    }
+    return Array.from(byId.values());
+  }, [employees, serverRoster]);
+
+  const activeEmployee = useMemo(
+    () => rosterEmployees.find((e) => e.id === selectedEmployeeId) ?? null,
+    [rosterEmployees, selectedEmployeeId]
+  );
+
+  const normalizedCodeInput = normalizeStaffCode(staffCodeInput);
+  const isCodeFormatValid = isValidStaffCode(normalizedCodeInput);
+
+  // Verify selected employee + entered ID live
+  useEffect(() => {
+    if (!activeEmployee) {
+      setVerificationStatus('idle');
+      setVerificationError(null);
+      return;
+    }
+
+    if (!normalizedCodeInput) {
+      setVerificationStatus('idle');
+      setVerificationError(null);
+      return;
+    }
+
+    if (!isCodeFormatValid) {
+      setVerificationStatus('invalid');
+      setVerificationError("ID chưa đủ 8 chữ & số hoặc thiếu dấu '-' (ví dụ: A7K2-9M4P).");
+      return;
+    }
+
+    // If local staffCode is available (preview mode inside manager app), check immediately
+    if (activeEmployee.staffCode) {
+      if (normalizeStaffCode(activeEmployee.staffCode) === normalizedCodeInput) {
+        setVerificationStatus('valid');
+        setVerificationError(null);
+      } else {
+        setVerificationStatus('invalid');
+        setVerificationError('ID nhân sự không khớp với tên nhân sự đã chọn.');
+      }
+      return;
+    }
+
+    // Otherwise verify against backend /api/staff-roster/verify (standalone /form)
+    let cancelled = false;
+    setVerificationStatus('checking');
+    setVerificationError(null);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/staff-roster/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            employeeId: activeEmployee.id,
+            employeeName: activeEmployee.name,
+            staffCode: normalizedCodeInput,
+          }),
+        });
+        const payload = (await res.json().catch(() => ({}))) as {
+          valid?: boolean;
+          error?: string;
+        };
+        if (cancelled) return;
+        if (res.ok && payload.valid) {
+          setVerificationStatus('valid');
+          setVerificationError(null);
+        } else {
+          setVerificationStatus('invalid');
+          setVerificationError(payload.error || 'ID nhân sự không khớp với tên nhân sự đã chọn.');
+        }
+      } catch {
+        if (!cancelled) {
+          setVerificationStatus('invalid');
+          setVerificationError('Không thể kiểm tra ID lúc này. Vui lòng thử lại.');
+        }
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeEmployee, normalizedCodeInput, isCodeFormatValid]);
+
   const days = useMemo(() => getWeekDays(selectedMonday), [selectedMonday]);
   const weekLabel = useMemo(() => formatFullSlashWeekRange(selectedMonday), [selectedMonday]);
-
-  const activeEmployee = useMemo(() => {
-    const trimmed = fullName.trim();
-    if (!trimmed) return null;
-    const norm = normalizeVietnameseKey(trimmed);
-    const matched = employees.find((e) => normalizeVietnameseKey(e.name) === norm);
-    if (matched) return matched;
-    return {
-      id: '',
-      name: trimmed.toUpperCase(),
-      contractType: 'PT' as const,
-      skills: [],
-      targetHours: 24,
-    };
-  }, [fullName, employees]);
 
   const stats = useMemo(() => {
     let workingDays = 0;
@@ -128,11 +259,61 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
     setSubmittedBanner(null);
   };
 
+  const handleSelectEmployee = (nextId: string) => {
+    setSelectedEmployeeId(nextId);
+    setSubmitError(null);
+    setSubmittedBanner(null);
+    const matched = rosterEmployees.find((e) => e.id === nextId) ?? null;
+    if (matched) {
+      const nextRole = defaultRoleForEmp(matched);
+      setEntriesByDate((prev) => {
+        const updated: Record<string, AvailabilityEntry> = {};
+        for (const [dKey, entry] of Object.entries(prev)) {
+          if (!entry.available) {
+            updated[dKey] = entry;
+          } else {
+            updated[dKey] = {
+              ...entry,
+              role: nextRole,
+              slots: entry.slots?.map((sl) => ({ ...sl, role: nextRole })),
+            };
+          }
+        }
+        return updated;
+      });
+    }
+  };
+
+  const canSubmit = Boolean(activeEmployee) && verificationStatus === 'valid' && !isSubmitting;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeEmployee || !activeEmployee.name.trim()) {
-      setSubmitError('Vui lòng nhập họ tên của bạn.');
+    if (!activeEmployee) {
+      setSubmitError('Vui lòng chọn họ và tên nhân sự từ danh sách.');
       return;
+    }
+    if (!isCodeFormatValid) {
+      setSubmitError("Vui lòng nhập ID hợp lệ (8 chữ & số và có dấu '-', ví dụ: A7K2-9M4P).");
+      return;
+    }
+    if (verificationStatus !== 'valid') {
+      setSubmitError('Chỉ khi chọn đúng tên và nhập đúng ID của nhân sự mới được gửi form.');
+      return;
+    }
+
+    for (const day of days) {
+      const entry = entriesByDate[day.dateStr];
+      if (!entry || !entry.available) continue;
+      const slots = getNormalizedSlots(entry);
+      const invalidSlot = slots.find(
+        (sl) => timeToMinutes(sl.endTime) <= timeToMinutes(sl.startTime)
+      );
+      if (invalidSlot) {
+        setSubmitError(
+          `Khung giờ ngày ${day.dayShort} (${day.displayDate}) chưa hợp lệ: giờ ra phải sau giờ vào.`
+        );
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -144,8 +325,9 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          employeeId: activeEmployee.id || undefined,
+          employeeId: activeEmployee.id,
           employeeName: activeEmployee.name,
+          staffCode: normalizedCodeInput,
           weekMonday: selectedMonday,
           source: 'website-form',
           entriesByDate,
@@ -170,7 +352,7 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#EEF6F8] px-4 py-6 text-[#0F2C30] sm:py-10">
+    <div className="min-h-screen bg-[#F0F8FB] px-4 py-6 text-[#0F2C30] sm:py-10">
       <div className="mx-auto max-w-3xl space-y-4">
         {onBackToApp && (
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -187,7 +369,7 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
               href="/form"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#0D9488] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F766E] transition-colors hover:bg-[#E3F5F7]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#0F4C54] bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               <span>Mở thành website riêng (/form)</span>
@@ -228,26 +410,107 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
             </div>
           </div>
 
-          {/* Single Name Input */}
-          <div className="mt-4 rounded-xl border border-[#DCEBEF] bg-[#F7FBFC] p-3.5">
-            <label
-              htmlFor="public-form-fullname"
-              className="block text-[11px] font-bold uppercase tracking-wide text-[#3C6269]"
-            >
-              Họ và tên nhân sự
-            </label>
-            <input
-              id="public-form-fullname"
-              type="text"
-              value={fullName}
-              onChange={(e) => {
-                setFullName(e.target.value);
-                setSubmitError(null);
-                setSubmittedBanner(null);
-              }}
-              placeholder="Nhập họ và tên của bạn..."
-              className="mt-1.5 w-full rounded-lg border border-[#A6C9CE] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#0F2C30] placeholder:font-normal placeholder:text-[#4C6E75] focus:border-[#0D9488] focus:outline-none"
-            />
+          {/* Employee Dropdown + ID Verification */}
+          <div className="mt-4 space-y-3 rounded-xl border border-[#DCEBEF] bg-[#F7FBFC] p-4">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="public-form-employee"
+                  className="block text-[11px] font-bold uppercase tracking-wide text-[#3C6269]"
+                >
+                  Họ và tên nhân sự (chọn từ danh sách)
+                </label>
+                <select
+                  id="public-form-employee"
+                  value={selectedEmployeeId}
+                  onChange={(e) => handleSelectEmployee(e.target.value)}
+                  disabled={rosterEmployees.length === 0}
+                  className="mt-1.5 w-full rounded-lg border border-[#A6C9CE] bg-white px-3.5 py-2.5 text-sm font-bold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none disabled:bg-[#EFF5F7] disabled:text-[#5B7C82]"
+                >
+                  <option value="">
+                    {isLoadingRoster && rosterEmployees.length === 0
+                      ? 'Đang tải danh sách nhân sự...'
+                      : rosterEmployees.length === 0
+                        ? 'Chưa có nhân sự trong hệ thống'
+                        : '-- Chọn họ và tên nhân sự --'}
+                  </option>
+                  {rosterEmployees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="public-form-staff-code"
+                  className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#3C6269]"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[#0F4C54]" />
+                  <span>ID nhân sự (8 chữ &amp; số, có dấu -)</span>
+                </label>
+                <input
+                  id="public-form-staff-code"
+                  type="text"
+                  value={staffCodeInput}
+                  onChange={(e) => {
+                    setStaffCodeInput(
+                      e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12)
+                    );
+                    setSubmitError(null);
+                    setSubmittedBanner(null);
+                  }}
+                  disabled={!activeEmployee}
+                  placeholder={
+                    activeEmployee ? 'Nhập ID (ví dụ: A7K2-9M4P)' : 'Chọn tên nhân sự trước...'
+                  }
+                  className={`font-mono-tabular mt-1.5 w-full rounded-lg border px-3.5 py-2.5 text-sm font-bold tracking-wider text-[#0F2C30] placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:text-[#5B7C82] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#EFF5F7] ${
+                    verificationStatus === 'valid'
+                      ? 'border-[#1E8E6E] bg-[#F2FBF8] focus:border-[#0E6A52]'
+                      : verificationStatus === 'invalid'
+                        ? 'border-[#C95B2B] bg-[#FDF4EF] focus:border-[#B4322C]'
+                        : 'border-[#A6C9CE] bg-white focus:border-[#0F4C54]'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {rosterEmployees.length === 0 && !isLoadingRoster && (
+              <div className="flex items-start gap-2 rounded-lg border border-[#E5B88B] bg-[#FEF6EE] px-3 py-2 text-xs font-semibold text-[#8B3512]">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Chưa có nhân sự nào trong danh sách. Quản lý cần thêm nhân sự (bằng nút <strong>+ Thêm người</strong> hoặc <strong>Bảng ID</strong>) trước khi gửi form.
+                </span>
+              </div>
+            )}
+
+            {activeEmployee && !normalizedCodeInput && (
+              <p className="text-xs font-medium text-[#274D54]">
+                Vui lòng nhập đúng mã ID gồm 8 chữ &amp; số có dấu <strong className="font-bold text-[#0F4C54]">-</strong> được cấp cho <strong className="font-bold text-[#0F2C30]">{activeEmployee.name}</strong> để mở khóa gửi form.
+              </p>
+            )}
+
+            {verificationStatus === 'checking' && (
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F4C54]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Đang xác thực tên và ID nhân sự...</span>
+              </div>
+            )}
+
+            {verificationStatus === 'valid' && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-[#7AC8B0] bg-[#E8F8F2] px-3 py-2 text-xs font-bold text-[#0E6A52]">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>Xác thực hợp lệ: Đúng tên và đúng ID của {activeEmployee?.name}. Bạn có thể gửi form.</span>
+              </div>
+            )}
+
+            {verificationStatus === 'invalid' && verificationError && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-[#E2B4B0] bg-[#FDF2F2] px-3 py-2 text-xs font-semibold text-[#8F2420]">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{verificationError}</span>
+              </div>
+            )}
           </div>
 
           {/* Profile Header */}
@@ -275,11 +538,11 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
             </div>
           )}
 
-          {/* 7-Day Multi-Shift Rows (Matching Reference Screenshot) */}
+          {/* 7-Day Multi-Shift Rows */}
           <div className="mt-5 space-y-2.5">
             {days.map((day) => (
               <DayRegistrationRow
-                key={day.dateStr}
+                key={`${selectedMonday}_${day.dateStr}`}
                 day={day}
                 entry={entriesByDate[day.dateStr]}
                 defaultRole={defaultRoleForEmp(activeEmployee)}
@@ -295,7 +558,7 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
           <div className="mt-5 rounded-xl border border-[#DCEBEF] bg-[#F5FAFB] px-4 py-2.5 text-sm font-medium text-[#274D54]">
             <p className="font-mono-tabular">
               Số giờ làm:{' '}
-              <strong className="font-extrabold text-[#0D9488]">
+              <strong className="font-extrabold text-[#0F4C54]">
                 {formatHoursComma(
                   stats.totalHours,
                   stats.totalHours % 1 === 0 ? 0 : 1
@@ -314,13 +577,13 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
           </div>
 
           {submitError && (
-            <div className="mt-4 rounded-xl border border-[#E0A899] bg-[#FBECE8] px-4 py-2.5 text-xs font-semibold text-[#9B1C1C]">
+            <div className="mt-4 rounded-xl border border-[#E2B4B0] bg-[#FDF2F2] px-4 py-2.5 text-xs font-semibold text-[#8F2420]">
               {submitError}
             </div>
           )}
 
           {submittedBanner && (
-            <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#72B6BE] bg-[#E3F5F7] px-4 py-3 text-xs font-bold text-[#0F4C54]">
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#7BBCC2] bg-[#E3F5F7] px-4 py-3 text-xs font-bold text-[#0F4C54]">
               <Check className="h-4 w-4 shrink-0" />
               <span>{submittedBanner}</span>
             </div>
@@ -328,15 +591,23 @@ export const PublicScheduleForm: React.FC<PublicScheduleFormProps> = ({
 
           <button
             type="submit"
-            disabled={isSubmitting}
-            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#0D9488] px-5 py-3.5 text-sm font-extrabold uppercase tracking-wide text-white shadow-xs transition-colors hover:bg-[#0F766E] disabled:opacity-70"
+            disabled={!canSubmit}
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F4C54] px-5 py-3.5 text-sm font-extrabold uppercase tracking-wide text-white shadow-xs transition-colors hover:bg-[#093338] disabled:cursor-not-allowed disabled:opacity-55"
           >
             {isSubmitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Check className="h-4 w-4 stroke-[2.75]" />
             )}
-            <span>{isSubmitting ? 'ĐANG GỬI FORM...' : 'GỬI LỊCH ĐĂNG KÝ'}</span>
+            <span>
+              {isSubmitting
+                ? 'ĐANG GỬI FORM...'
+                : !activeEmployee
+                  ? 'CHỌN TÊN & NHẬP ĐÚNG ID ĐỂ GỬI FORM'
+                  : verificationStatus !== 'valid'
+                    ? 'NHẬP ĐÚNG ID NHÂN SỰ ĐỂ GỬI FORM'
+                    : 'GỬI LỊCH ĐĂNG KÝ'}
+            </span>
           </button>
         </form>
       </div>

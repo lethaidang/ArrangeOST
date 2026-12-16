@@ -1,12 +1,20 @@
-import React, { useState } from 'react';
-import { X, Check } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { X, Check, Lock } from 'lucide-react';
 import type { ContractType, Employee, ShiftRole } from '../types/schedule';
-import { ROLE_CONFIGS, WORK_ROLES } from '../utils/shiftUtils';
+import {
+  ROLE_CONFIGS,
+  WORK_ROLES,
+  generateStaffCode,
+  isValidStaffCode,
+  normalizeStaffCode,
+} from '../utils/shiftUtils';
 
 interface StaffModalProps {
   editingEmployee: Employee | null;
+  existingEmployees?: Employee[];
   onSave: (data: {
     name: string;
+    staffCode: string;
     contractType: ContractType;
     targetHours: number;
     daysPerWeek: number;
@@ -18,10 +26,28 @@ interface StaffModalProps {
 
 export const StaffModal: React.FC<StaffModalProps> = ({
   editingEmployee,
+  existingEmployees = [],
   onSave,
   onClose,
 }) => {
+  const otherCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const emp of existingEmployees) {
+      if (editingEmployee && emp.id === editingEmployee.id) continue;
+      const normalized = normalizeStaffCode(emp.staffCode);
+      if (normalized) set.add(normalized);
+    }
+    return set;
+  }, [existingEmployees, editingEmployee]);
+
   const [name, setName] = useState(editingEmployee?.name ?? '');
+  const [staffCode] = useState<string>(() => {
+    const existing = normalizeStaffCode(editingEmployee?.staffCode);
+    if (isValidStaffCode(existing) && !otherCodes.has(existing)) {
+      return existing;
+    }
+    return generateStaffCode(new Set(otherCodes));
+  });
   const [contractType, setContractType] = useState<ContractType>(
     editingEmployee?.contractType ?? 'FT'
   );
@@ -30,8 +56,17 @@ export const StaffModal: React.FC<StaffModalProps> = ({
   );
   const [note, setNote] = useState(editingEmployee?.note ?? '');
   const [skills, setSkills] = useState<ShiftRole[]>(
-    editingEmployee?.skills ?? ['Server', 'Host']
+    editingEmployee?.skills ?? ['Service', 'Host']
   );
+
+  const normalizedCode = normalizeStaffCode(staffCode);
+  const isCodeFormatValid = isValidStaffCode(normalizedCode);
+  const isCodeDuplicate = isCodeFormatValid && otherCodes.has(normalizedCode);
+  const codeError = !isCodeFormatValid
+    ? "ID phải gồm 8 chữ & số và có dấu '-' (ví dụ: A7K2-9M4P)."
+    : isCodeDuplicate
+      ? 'Mã ID này đã thuộc về nhân sự khác. Vui lòng tạo mã mới.'
+      : null;
 
   const toggleSkill = (role: ShiftRole) => {
     setSkills((prev) =>
@@ -48,11 +83,17 @@ export const StaffModal: React.FC<StaffModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    const finalSkills: ShiftRole[] = skills.length > 0 ? skills : ['Server'];
+    if (!name.trim() || codeError) return;
+    const finalSkills: ShiftRole[] = skills.length > 0 ? skills : ['Service'];
     const clampedDays = Math.min(7, Math.max(1, Number(daysPerWeek) || 6));
+    const existingFixedCode = normalizeStaffCode(editingEmployee?.staffCode);
+    const fixedCode =
+      editingEmployee && isValidStaffCode(existingFixedCode)
+        ? existingFixedCode
+        : normalizedCode;
     onSave({
       name: name.trim().toUpperCase(),
+      staffCode: fixedCode,
       contractType,
       targetHours: editingEmployee?.targetHours ?? clampedDays * 8,
       daysPerWeek: clampedDays,
@@ -78,7 +119,7 @@ export const StaffModal: React.FC<StaffModalProps> = ({
               {editingEmployee ? 'Chỉnh sửa hồ sơ nhân sự' : 'Thêm nhân sự mới'}
             </h2>
             <p className="mt-0.5 text-xs font-medium text-[#274D54]">
-              Thiết lập hợp đồng (FT/PT), số ngày làm/tuần, ghi chú và các vị trí đảm nhận.
+              Thiết lập hợp đồng (FT/PT), mã ID điền form, số ngày làm/tuần và các vị trí đảm nhận.
             </p>
           </div>
           <button
@@ -105,6 +146,32 @@ export const StaffModal: React.FC<StaffModalProps> = ({
               autoFocus
               className="mt-1.5 w-full rounded-lg border border-[#8FBAC0] px-3 py-2 text-sm font-semibold text-[#0F2C30] placeholder:font-normal placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:outline-none"
             />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold text-[#0F2C30]">
+                ID nhân sự điền form (8 chữ &amp; số, có dấu -)
+              </label>
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#9ECAD0] bg-[#E3F5F7] px-2 py-0.5 text-[10px] font-bold text-[#0F4C54]">
+                <Lock className="h-2.5 w-2.5" />
+                <span>Cố định</span>
+              </span>
+            </div>
+            <input
+              type="text"
+              value={staffCode}
+              readOnly
+              aria-readonly="true"
+              className="font-mono-tabular mt-1.5 w-full cursor-not-allowed rounded-lg border border-[#B8D2D6] bg-[#EFF6F8] px-3 py-2 text-sm font-bold tracking-wider text-[#0F4C54] focus:outline-none"
+            />
+            {codeError ? (
+              <p className="mt-1 text-[11px] font-semibold text-[#B4322C]">{codeError}</p>
+            ) : (
+              <p className="mt-1 text-[11px] font-medium text-[#274D54]">
+                ID cố định được cấp cho nhân sự, không có quyền thay đổi hay xóa.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -212,7 +279,8 @@ export const StaffModal: React.FC<StaffModalProps> = ({
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white hover:bg-[#093338]"
+              disabled={Boolean(codeError) || !name.trim()}
+              className="rounded-lg bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white hover:bg-[#093338] disabled:cursor-not-allowed disabled:opacity-55"
             >
               {editingEmployee ? 'Cập nhật hồ sơ' : 'Thêm nhân sự'}
             </button>

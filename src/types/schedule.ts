@@ -1,5 +1,5 @@
 export type ShiftRole =
-  | 'Server'
+  | 'Service'
   | 'Host'
   | 'Cashier'
   | 'Shift leader'
@@ -26,6 +26,7 @@ export interface RoleConfig {
 
 export interface Employee {
   id: string;
+  staffCode: string;
   name: string;
   contractType: ContractType;
   skills: ShiftRole[];
@@ -97,6 +98,7 @@ export interface FormSubmissionMeta {
 export interface FormSubmissionRecord {
   id: string;
   employeeId?: string;
+  staffCode?: string;
   employeeName: string;
   weekMonday: string;
   submittedAt: string;

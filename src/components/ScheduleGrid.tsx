@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { AlertCircle, Plus, Users } from 'lucide-react';
 import type { DayColumn, DayEvent, Employee, ShiftEntry, ShiftRole } from '../types/schedule';
-import { TODAY_BUSINESS_DATE } from '../data/initialData';
+import { getVietnamDateISO } from '../utils/dateUtils';
 import {
   ROLE_CONFIGS,
   getShiftDurationHours,
@@ -14,6 +14,7 @@ interface ScheduleGridProps {
   days: DayColumn[];
   shifts: ShiftEntry[];
   events: DayEvent[];
+  todayDateStr?: string;
   activeRoleFilter: ShiftRole | null;
   activeOverBudgetFilter?: boolean;
   hideEmptyEmployees: boolean;
@@ -29,6 +30,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
   days,
   shifts,
   events,
+  todayDateStr,
   activeRoleFilter,
   activeOverBudgetFilter = false,
   hideEmptyEmployees,
@@ -38,6 +40,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
   onAddEventClick,
   onEditEventClick,
 }) => {
+  const activeTodayStr = todayDateStr ?? getVietnamDateISO();
   const weekDateSet = useMemo(() => new Set(days.map((d) => d.dateStr)), [days]);
 
   const shiftMap = useMemo(() => {
@@ -126,7 +129,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
             {days.map((day) => {
               const dayEvents = eventsByDate.get(day.dateStr) ?? [];
               const hasEvents = dayEvents.length > 0;
-              const isToday = day.dateStr === TODAY_BUSINESS_DATE;
+              const isToday = day.dateStr === activeTodayStr;
 
               return (
                 <th
@@ -150,7 +153,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                         </span>
                       )}
                       {hasEvents && (
-                        <span className="rounded-full border border-[#D99B26] bg-[#FDE68A] px-2 py-0.5 text-[11px] font-bold text-[#5C3404] whitespace-nowrap">
+                        <span className="rounded-full border border-[#DFAC46] bg-[#FEF0B8] px-2 py-0.5 text-[11px] font-bold text-[#5C3A06] whitespace-nowrap">
                           sự kiện
                         </span>
                       )}
@@ -234,7 +237,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                         onClick={() => onCellClick(employee, day)}
                         className={`group/cell relative cursor-pointer border-r border-[#C8DFE3] p-2.5 align-top transition-colors last:border-r-0 ${
                           hasAlert
-                            ? 'bg-[#FDF0F0] ring-2 ring-inset ring-[#B91C1C]'
+                            ? 'bg-[#FDF2F2] ring-2 ring-inset ring-[#B4322C]'
                             : 'hover:bg-[#E7F4F6]'
                         }`}
                       >
@@ -246,7 +249,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                               (activeOverBudgetFilter && !shift.isOverBudget);
                             const displayRole = shift.subLabel || cfg.label;
                             const borderStyleClass = shift.isOverBudget
-                              ? 'border-2 border-dashed border-[#D9531E]'
+                              ? 'border-2 border-dashed border-[#C95B2B]'
                               : `border ${cfg.borderClass}`;
 
                             if (shift.role === 'OFF') {
@@ -261,7 +264,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                                     isDimmed ? 'opacity-25' : 'opacity-100'
                                   }`}
                                 >
-                                  <div className="rounded-md border border-[#33464B] bg-[#4A6268] px-2.5 py-1.5 text-center text-xs font-bold tracking-wide text-white">
+                                  <div className="rounded-md border border-[#35494E] bg-[#4A6268] px-2.5 py-1.5 text-center text-xs font-bold tracking-wide text-white">
                                     OFF
                                   </div>
                                   {shift.note && (
@@ -310,7 +313,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                           })}
 
                           {hasAlert && (
-                            <div className="mt-auto flex items-center gap-1 pt-0.5 text-xs font-bold text-[#9B1C1C]">
+                            <div className="mt-auto flex items-center gap-1 pt-0.5 text-xs font-bold text-[#8F2420]">
                               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                               <span className="truncate">{validation.warnings[0]}</span>
                             </div>

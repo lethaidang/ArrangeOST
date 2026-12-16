@@ -4,12 +4,11 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  LogIn,
+  LogOut,
   Plus,
   Sparkles,
-  Loader2,
   Search,
-  Save,
-  Check,
   AlertTriangle,
   UserX,
   X,
@@ -32,18 +31,25 @@ import {
   INITIAL_EMPLOYEES,
   INITIAL_EVENTS,
   INITIAL_SHIFTS,
-  SAMPLE_WEEK_MONDAY,
 } from './data/initialData';
 import {
   addDays,
   formatCompactWeekRange,
   formatTimestampVN,
+  getMondayOfWeek,
+  getVietnamCurrentMonday,
+  getVietnamDateISO,
   getWeekDays,
+  parseISODate,
 } from './utils/dateUtils';
 import {
   ROLE_CONFIGS,
   ROLE_ORDER,
   createId,
+  generateStaffCode,
+  isValidStaffCode,
+  normalizeShiftRole,
+  normalizeStaffCode,
   normalizeVietnameseKey,
 } from './utils/shiftUtils';
 import {
@@ -59,6 +65,7 @@ import { EventModal } from './components/EventModal';
 import { StaffModal } from './components/StaffModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PublicScheduleForm } from './components/PublicScheduleForm';
+import { LoginModal, type AuthSessionUser } from './components/LoginModal';
 
 const SAVED_SNAPSHOT_KEY = 'foh_ops_saved_snapshot_v7';
 const DISMISSED_FORMS_KEY = 'foh_ops_dismissed_forms_v1';
@@ -73,10 +80,44 @@ interface SavedSnapshot {
 }
 
 function normalizeEmployees(list: Employee[]): Employee[] {
-  return list.map((emp) => ({
-    ...emp,
-    daysPerWeek: emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5),
+  const usedCodes = new Set<string>();
+  return list.map((emp) => {
+    const rawCode = normalizeStaffCode(emp.staffCode);
+    let finalCode = rawCode;
+    if (!isValidStaffCode(rawCode) || usedCodes.has(rawCode)) {
+      finalCode = generateStaffCode(usedCodes);
+    } else {
+      usedCodes.add(rawCode);
+    }
+    return {
+      ...emp,
+      staffCode: finalCode,
+      skills: (emp.skills || []).map((s) => normalizeShiftRole(s) ?? s),
+      daysPerWeek: emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5),
+    };
+  });
+}
+
+function normalizeShifts(list: ShiftEntry[]): ShiftEntry[] {
+  return list.map((s) => ({
+    ...s,
+    role: normalizeShiftRole(s.role) ?? s.role,
   }));
+}
+
+function normalizeAvailability(map: AvailabilityMap): AvailabilityMap {
+  const next: AvailabilityMap = {};
+  for (const [k, v] of Object.entries(map || {})) {
+    next[k] = {
+      ...v,
+      role: v.role ? normalizeShiftRole(v.role) ?? v.role : undefined,
+      slots: v.slots?.map((sl) => ({
+        ...sl,
+        role: sl.role ? normalizeShiftRole(sl.role) ?? sl.role : undefined,
+      })),
+    };
+  }
+  return next;
 }
 
 function loadDismissedFormTokens(): Set<string> {
@@ -101,8 +142,8 @@ function writeDismissedFormTokens(tokens: Set<string>): void {
 function loadSavedSnapshot(): SavedSnapshot {
   const defaultSnapshot: SavedSnapshot = {
     employees: normalizeEmployees(INITIAL_EMPLOYEES),
-    shifts: INITIAL_SHIFTS,
-    availability: INITIAL_AVAILABILITY,
+    shifts: normalizeShifts(INITIAL_SHIFTS),
+    availability: normalizeAvailability(INITIAL_AVAILABILITY),
     events: INITIAL_EVENTS,
     lastScheduledAt: '',
     savedAt: '',
@@ -115,14 +156,23 @@ function loadSavedSnapshot(): SavedSnapshot {
       return defaultSnapshot;
     }
     const parsed = JSON.parse(raw) as Partial<SavedSnapshot>;
-    return {
-      employees: normalizeEmployees(parsed.employees ?? defaultSnapshot.employees),
-      shifts: parsed.shifts ?? defaultSnapshot.shifts,
-      availability: parsed.availability ?? defaultSnapshot.availability,
+    const rawEmployees = parsed.employees ?? defaultSnapshot.employees;
+    const normalizedEmployees = normalizeEmployees(rawEmployees);
+    const upgraded: SavedSnapshot = {
+      employees: normalizedEmployees,
+      shifts: normalizeShifts(parsed.shifts ?? defaultSnapshot.shifts),
+      availability: normalizeAvailability(parsed.availability ?? defaultSnapshot.availability),
       events: parsed.events ?? defaultSnapshot.events,
       lastScheduledAt: parsed.lastScheduledAt ?? defaultSnapshot.lastScheduledAt,
       savedAt: parsed.savedAt ?? defaultSnapshot.savedAt,
     };
+    const neededStaffCodeBackfill = rawEmployees.some(
+      (emp, idx) => emp.staffCode !== normalizedEmployees[idx]?.staffCode
+    );
+    if (neededStaffCodeBackfill) {
+      localStorage.setItem(SAVED_SNAPSHOT_KEY, JSON.stringify(upgraded));
+    }
+    return upgraded;
   } catch {
     return defaultSnapshot;
   }
@@ -139,7 +189,14 @@ function writeSavedSnapshot(snapshot: SavedSnapshot): void {
 export const App: React.FC = () => {
   const initialSnapshot = useMemo(() => loadSavedSnapshot(), []);
 
-  const [currentMonday, setCurrentMonday] = useState<string>(SAMPLE_WEEK_MONDAY);
+  const [vietnamTodayStr, setVietnamTodayStr] = useState<string>(() => getVietnamDateISO());
+  const todayMonday = useMemo(
+    () => getMondayOfWeek(parseISODate(vietnamTodayStr)),
+    [vietnamTodayStr]
+  );
+  const [currentMonday, setCurrentMonday] = useState<string>(() =>
+    getVietnamCurrentMonday()
+  );
   const [activeTab, setActiveTab] = useState<ActiveTab>('schedule');
 
   const [employees, setEmployees] = useState<Employee[]>(initialSnapshot.employees);
@@ -148,7 +205,8 @@ export const App: React.FC = () => {
   const [events, setEvents] = useState<DayEvent[]>(initialSnapshot.events);
   const [lastScheduledAt, setLastScheduledAt] = useState<string>(initialSnapshot.lastScheduledAt);
   const [savedAt, setSavedAt] = useState<string>(initialSnapshot.savedAt);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const hasMountedAutoSaveRef = useRef<boolean>(false);
+  const skipNextAutoSaveRef = useRef<boolean>(false);
 
   // Filters on Lịch xếp tab
   const [activeRoleFilter, setActiveRoleFilter] = useState<ShiftRole | null>(null);
@@ -178,6 +236,13 @@ export const App: React.FC = () => {
   employeesRef.current = employees;
   const formMetaRef = useRef<Record<string, FormSubmissionMeta>>(formMetaByEmpWeek);
   formMetaRef.current = formMetaByEmpWeek;
+  const isSyncInFlightRef = useRef<boolean>(false);
+
+  // Auth state (Bearer token kept strictly in JS memory)
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
+  const isAuthenticated = Boolean(authUser && authToken);
 
   // Feedback banner/toast & AI state
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -189,6 +254,25 @@ export const App: React.FC = () => {
   const [aiReviewSummary, setAiReviewSummary] = useState<string | null>(null);
   const [aiTightDays, setAiTightDays] = useState<string[]>([]);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated && activeTab === 'staff') {
+      setActiveTab('schedule');
+    }
+  }, [isAuthenticated, activeTab]);
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {
+        // Ignore network error on logout
+      });
+    } finally {
+      setAuthUser(null);
+      setAuthToken(null);
+      setFormPreviewOpen(false);
+      setToastMessage('Đã đăng xuất.');
+    }
+  };
 
   // Modals
   const [shiftModalState, setShiftModalState] = useState<{
@@ -214,6 +298,35 @@ export const App: React.FC = () => {
   >(null);
 
   useEffect(() => {
+    const syncVietnamToday = () => {
+      const nextToday = getVietnamDateISO();
+      setVietnamTodayStr((prevToday) => {
+        if (prevToday === nextToday) return prevToday;
+        const prevTodayMonday = getMondayOfWeek(parseISODate(prevToday));
+        const nextTodayMonday = getMondayOfWeek(parseISODate(nextToday));
+        setCurrentMonday((curr) =>
+          curr === prevTodayMonday ? nextTodayMonday : curr
+        );
+        return nextToday;
+      });
+    };
+
+    const intervalId = window.setInterval(syncVietnamToday, 30_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncVietnamToday();
+      }
+    };
+    window.addEventListener('focus', syncVietnamToday);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', syncVietnamToday);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!toastMessage) return;
     const t = window.setTimeout(() => setToastMessage(null), 4000);
     return () => window.clearTimeout(t);
@@ -231,6 +344,8 @@ export const App: React.FC = () => {
   }, [weekMenuOpen]);
 
   const syncFormSubmissions = useCallback(async (quiet = true) => {
+    if (isSyncInFlightRef.current) return;
+    isSyncInFlightRef.current = true;
     if (!quiet) setIsSyncingForms(true);
     try {
       const res = await fetch('/api/form-submissions');
@@ -270,16 +385,25 @@ export const App: React.FC = () => {
           for (const entry of Object.values(sub.entriesByDate || {})) {
             if (!entry.available) continue;
             workingDayCount++;
-            if (entry.role && entry.role !== 'OFF') detectedRoles.add(entry.role);
+            const normEntryRole = normalizeShiftRole(entry.role);
+            if (normEntryRole && normEntryRole !== 'OFF') detectedRoles.add(normEntryRole);
             for (const sl of entry.slots || []) {
-              if (sl.role && sl.role !== 'OFF') detectedRoles.add(sl.role);
+              const normSlotRole = normalizeShiftRole(sl.role);
+              if (normSlotRole && normSlotRole !== 'OFF') detectedRoles.add(normSlotRole);
             }
           }
           const skills: ShiftRole[] =
-            detectedRoles.size > 0 ? Array.from(detectedRoles) : ['Server'];
+            detectedRoles.size > 0 ? Array.from(detectedRoles) : ['Service'];
           const isFt = workingDayCount >= 5;
+          const usedCodes = new Set(workingEmployees.map((e) => normalizeStaffCode(e.staffCode)));
+          const incomingCode = normalizeStaffCode(sub.staffCode);
+          const assignedCode =
+            isValidStaffCode(incomingCode) && !usedCodes.has(incomingCode)
+              ? incomingCode
+              : generateStaffCode(usedCodes);
           matchedEmp = {
             id: sub.employeeId || createId('emp'),
+            staffCode: assignedCode,
             name: sub.employeeName.trim().toUpperCase(),
             contractType: isFt ? 'FT' : 'PT',
             skills,
@@ -304,13 +428,29 @@ export const App: React.FC = () => {
           };
           matchedSubmittedKeys[empWeekKey] = true;
           for (const [dateStr, entry] of Object.entries(sub.entriesByDate || {})) {
-            matchedEntries[`${matchedEmp.id}_${dateStr}`] = entry;
+            matchedEntries[`${matchedEmp.id}_${dateStr}`] = {
+              ...entry,
+              role: entry.role ? normalizeShiftRole(entry.role) ?? entry.role : undefined,
+              slots: entry.slots?.map((sl) => ({
+                ...sl,
+                role: sl.role ? normalizeShiftRole(sl.role) ?? sl.role : undefined,
+              })),
+            };
           }
         }
       }
 
       if (addedEmployees.length > 0) {
-        setEmployees((prev) => [...prev, ...addedEmployees]);
+        setEmployees((prev) => {
+          const existingIds = new Set(prev.map((e) => e.id));
+          const existingNames = new Set(prev.map((e) => normalizeVietnameseKey(e.name)));
+          const uniqueAdditions = addedEmployees.filter(
+            (emp) =>
+              !existingIds.has(emp.id) &&
+              !existingNames.has(normalizeVietnameseKey(emp.name))
+          );
+          return uniqueAdditions.length > 0 ? [...prev, ...uniqueAdditions] : prev;
+        });
       }
 
       if (Object.keys(matchedMeta).length > 0) {
@@ -332,6 +472,7 @@ export const App: React.FC = () => {
         setToastMessage('Không thể kiểm tra dữ liệu form lúc này.');
       }
     } finally {
+      isSyncInFlightRef.current = false;
       if (!quiet) setIsSyncingForms(false);
     }
   }, []);
@@ -345,30 +486,107 @@ export const App: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [isStandaloneFormMode, syncFormSubmissions]);
 
+  // Keep backend staff roster synced immediately so /form works standalone & enforces ID checks
+  useEffect(() => {
+    if (isStandaloneFormMode) return;
+    void fetch('/api/staff-roster', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employees }),
+    }).catch(() => {
+      // Ignore transient network error
+    });
+  }, [isStandaloneFormMode, employees]);
+
+  // Automatic save whenever schedule, staff, availability, or events change
+  useEffect(() => {
+    if (!hasMountedAutoSaveRef.current) {
+      hasMountedAutoSaveRef.current = true;
+      return;
+    }
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+    const nowTs = formatTimestampVN(new Date());
+    writeSavedSnapshot({
+      employees,
+      shifts,
+      availability,
+      events,
+      lastScheduledAt,
+      savedAt: nowTs,
+    });
+    setSavedAt(nowTs);
+  }, [employees, shifts, availability, events, lastScheduledAt]);
+
   const weekDays = useMemo(() => getWeekDays(currentMonday), [currentMonday]);
+
+  // Keep workspace .md files (SCHEDULE_DATA.md & SCHEDULE_ERRORS.md) in sync
+  useEffect(() => {
+    if (isStandaloneFormMode) return;
+    const timer = window.setTimeout(() => {
+      void fetch('/api/schedule-markdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentMonday,
+          weekDays,
+          employees,
+          shifts,
+          availability,
+          events,
+          lastScheduledAt,
+          aiReviewSummary,
+          aiTightDays,
+          aiSummary,
+          aiShortageNotes,
+          aiCoverageGaps,
+          aiError,
+        }),
+      }).catch(() => {
+        // Ignore transient sync error
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    isStandaloneFormMode,
+    currentMonday,
+    weekDays,
+    employees,
+    shifts,
+    availability,
+    events,
+    lastScheduledAt,
+    aiReviewSummary,
+    aiTightDays,
+    aiSummary,
+    aiShortageNotes,
+    aiCoverageGaps,
+    aiError,
+  ]);
   const weekRangeLabel = useMemo(
     () => formatCompactWeekRange(currentMonday),
     [currentMonday]
   );
-  const isDefaultCurrentWeek = currentMonday === SAMPLE_WEEK_MONDAY;
+  const isDefaultCurrentWeek = currentMonday === todayMonday;
   const weekOptions = useMemo(() => {
-    const todayMonday = SAMPLE_WEEK_MONDAY; // Tuần chứa Thứ 5, 10/12/2026
     const candidates = [
       addDays(currentMonday, -14),
       addDays(currentMonday, -7),
       currentMonday,
       addDays(currentMonday, 7),
       addDays(currentMonday, 14),
-      SAMPLE_WEEK_MONDAY,
+      todayMonday,
     ];
     const uniqueSorted = Array.from(new Set(candidates)).sort();
     return uniqueSorted.map((mondayStr) => ({
       mondayStr,
       label: formatCompactWeekRange(mondayStr),
-      isSampleCurrent: mondayStr === SAMPLE_WEEK_MONDAY,
+      isSampleCurrent: mondayStr === todayMonday,
       isTodayWeek: mondayStr === todayMonday,
     }));
-  }, [currentMonday]);
+  }, [currentMonday, todayMonday]);
 
   const noShiftByDaySummary = useMemo(() => {
     return weekDays.map((day) => {
@@ -408,6 +626,12 @@ export const App: React.FC = () => {
   // Step 2: AI schedules onto "Lịch xếp" based on Step 1 findings
   const handleRunAutoSchedule = async () => {
     if (isSchedulingAI) return;
+    if (employees.length === 0) {
+      setToastMessage(
+        'Chưa có nhân sự nào trong danh sách. Hãy bấm "+ Thêm người" để thêm nhân viên trước khi chạy Xếp ca AI.'
+      );
+      return;
+    }
     setIsSchedulingAI(true);
     setAiScheduleStep('reviewing');
     setAiError(null);
@@ -422,6 +646,8 @@ export const App: React.FC = () => {
 
     try {
       // Step 1: Review Đăng ký thời gian
+      let reviewOverview = '';
+      let tightDays: string[] = [];
       const reviewRes = await fetch('/api/ai-review-availability', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -441,16 +667,22 @@ export const App: React.FC = () => {
       };
 
       if (!reviewRes.ok) {
-        throw new Error(
-          reviewPayload.error ||
-            `Không thể kiểm tra Đăng ký thời gian (mã lỗi ${reviewRes.status}).`
-        );
+        // Halt immediately on API key / bad request errors; only bypass Step 1 on transient 503/429 spikes
+        const isTransientOverload =
+          reviewRes.status === 503 || reviewRes.status === 429 || reviewRes.status >= 502;
+        if (!isTransientOverload) {
+          throw new Error(
+            reviewPayload.error ||
+              `Không thể kiểm tra Đăng ký thời gian (mã lỗi ${reviewRes.status}).`
+          );
+        }
+        reviewOverview = 'Bước đọc nhanh tạm quá tải, đã chuyển thẳng sang xếp lịch tổng hợp.';
+      } else {
+        reviewOverview = reviewPayload.overview?.trim() || '';
+        tightDays = Array.isArray(reviewPayload.tightDays)
+          ? reviewPayload.tightDays
+          : [];
       }
-
-      const reviewOverview = reviewPayload.overview?.trim() || '';
-      const tightDays = Array.isArray(reviewPayload.tightDays)
-        ? reviewPayload.tightDays
-        : [];
       setAiReviewSummary(reviewOverview || null);
       setAiTightDays(tightDays);
 
@@ -499,7 +731,6 @@ export const App: React.FC = () => {
       setShifts(nextShifts);
       const ts = formatTimestampVN(new Date());
       setLastScheduledAt(ts);
-      setHasUnsavedChanges(true);
       setActiveTab('schedule');
       setAiCoverageGaps(dailyGaps);
       setAiShortageNotes(shortageNotes);
@@ -507,15 +738,15 @@ export const App: React.FC = () => {
 
       if (dailyGaps.length === 0 && shortageNotes.length > 0) {
         setToastMessage(
-          'AI đã xem Đăng ký thời gian và tự điều phối để giữ đủ định biên cả tuần trên Lịch xếp. Bấm "Lưu" để cố định.'
+          'AI đã xem Đăng ký thời gian và tự động xếp, lưu đủ định biên (mỗi người đều có 1 ngày OFF).'
         );
       } else if (dailyGaps.length === 0) {
         setToastMessage(
-          'AI đã xem Đăng ký thời gian và xếp ca đủ 2 Host, 1 Booking, 1 Cashier, 1 Shift leader, Server cho cả tuần.'
+          'AI đã xem Đăng ký thời gian và tự động lưu lịch: đủ 1 Host, 1 Service, 1 Booking, 1 Cashier, 1 Shift leader mỗi ngày (mỗi người 1 ngày OFF).'
         );
       } else {
         setToastMessage(
-          'AI đã xếp tối đa khả năng từ Đăng ký thời gian nhưng vẫn còn thiếu quân số tối thiểu.'
+          'AI đã xếp tối đa khả năng từ Đăng ký thời gian và tự động lưu lịch, nhưng vẫn còn thiếu quân số tối thiểu.'
         );
       }
     } catch (err) {
@@ -527,34 +758,6 @@ export const App: React.FC = () => {
       setIsSchedulingAI(false);
       setAiScheduleStep('idle');
     }
-  };
-
-  // Explicit Save ("Lưu") - locks the saved snapshot until a new schedule is generated and Lưu is clicked again
-  const handleSaveSchedule = () => {
-    const nowTs = formatTimestampVN(new Date());
-    writeSavedSnapshot({
-      employees,
-      shifts,
-      availability,
-      events,
-      lastScheduledAt,
-      savedAt: nowTs,
-    });
-    setSavedAt(nowTs);
-    setHasUnsavedChanges(false);
-    setToastMessage('Đã lưu toàn bộ lịch đi làm. Lịch giữ nguyên không đổi trừ khi có lịch mới và bấm Lưu.');
-  };
-
-  const handleRevertToSaved = () => {
-    const snap = loadSavedSnapshot();
-    setEmployees(snap.employees);
-    setShifts(snap.shifts);
-    setAvailability(snap.availability);
-    setEvents(snap.events);
-    setLastScheduledAt(snap.lastScheduledAt);
-    setSavedAt(snap.savedAt);
-    setHasUnsavedChanges(false);
-    setToastMessage('Đã hoàn tác về bản lịch đã lưu gần nhất.');
   };
 
   // Shift CRUD (supports OFF cả ngày, multi-slot khung giờ, and multi-day apply)
@@ -612,7 +815,6 @@ export const App: React.FC = () => {
       return [...remaining, ...added];
     });
 
-    setHasUnsavedChanges(true);
     setShiftModalState(null);
   };
 
@@ -620,7 +822,6 @@ export const App: React.FC = () => {
     setShifts((prev) =>
       prev.filter((s) => !(s.employeeId === employeeId && s.date === dateStr))
     );
-    setHasUnsavedChanges(true);
     setShiftModalState(null);
   };
 
@@ -660,19 +861,18 @@ export const App: React.FC = () => {
         },
       ]);
     }
-    setHasUnsavedChanges(true);
     setEventModalState(null);
   };
 
   const handleDeleteEvent = (eventId: string) => {
     setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
-    setHasUnsavedChanges(true);
     setEventModalState(null);
   };
 
   // Staff CRUD
   const handleSaveStaff = (data: {
     name: string;
+    staffCode: string;
     contractType: ContractType;
     targetHours: number;
     daysPerWeek: number;
@@ -687,6 +887,9 @@ export const App: React.FC = () => {
             ? {
                 ...emp,
                 name: data.name,
+                staffCode: isValidStaffCode(emp.staffCode)
+                  ? emp.staffCode
+                  : data.staffCode,
                 contractType: data.contractType,
                 targetHours: data.targetHours,
                 daysPerWeek: data.daysPerWeek,
@@ -696,10 +899,14 @@ export const App: React.FC = () => {
             : emp
         )
       );
-      setToastMessage(`Đã cập nhật hồ sơ nhân sự ${data.name}.`);
+      const preservedCode = isValidStaffCode(editing.staffCode)
+        ? editing.staffCode
+        : data.staffCode;
+      setToastMessage(`Đã cập nhật hồ sơ nhân sự ${data.name} (ID: ${preservedCode}).`);
     } else {
       const newEmp: Employee = {
         id: createId('emp'),
+        staffCode: data.staffCode,
         name: data.name,
         contractType: data.contractType,
         targetHours: data.targetHours,
@@ -708,10 +915,44 @@ export const App: React.FC = () => {
         skills: data.skills,
       };
       setEmployees((prev) => [...prev, newEmp]);
-      setToastMessage(`Đã thêm nhân sự ${data.name}.`);
+      setToastMessage(`Đã thêm nhân sự ${data.name} (ID: ${data.staffCode}).`);
     }
-    setHasUnsavedChanges(true);
     setStaffModalState({ open: false, editingEmployee: null });
+  };
+
+  const handleQuickAddStaffWithId = (
+    rawName: string
+  ): { ok: boolean; error?: string; employee?: Employee } => {
+    const trimmed = rawName.trim().toUpperCase();
+    if (!trimmed) {
+      return { ok: false, error: 'Vui lòng nhập họ và tên nhân sự.' };
+    }
+    const norm = normalizeVietnameseKey(trimmed);
+    const duplicate = employees.find(
+      (emp) => normalizeVietnameseKey(emp.name) === norm
+    );
+    if (duplicate) {
+      return {
+        ok: false,
+        error: `Nhân sự "${duplicate.name}" đã có trong danh sách (ID: ${duplicate.staffCode}).`,
+      };
+    }
+    const usedCodes = new Set(
+      employees.map((e) => normalizeStaffCode(e.staffCode)).filter(Boolean)
+    );
+    const staffCode = generateStaffCode(usedCodes);
+    const newEmp: Employee = {
+      id: createId('emp'),
+      staffCode,
+      name: trimmed,
+      contractType: 'FT',
+      skills: ['Service'],
+      targetHours: 48,
+      daysPerWeek: 6,
+    };
+    setEmployees((prev) => [...prev, newEmp]);
+    setToastMessage(`Đã thêm ${newEmp.name} với ID: ${newEmp.staffCode}`);
+    return { ok: true, employee: newEmp };
   };
 
   const handleConfirmDeleteEmployee = (employee: Employee) => {
@@ -733,7 +974,20 @@ export const App: React.FC = () => {
       }
       return next;
     });
-    setHasUnsavedChanges(true);
+    setSubmittedWeekKeys((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${employee.id}_`)) next[k] = v;
+      }
+      return next;
+    });
+    setFormMetaByEmpWeek((prev) => {
+      const next: Record<string, FormSubmissionMeta> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${employee.id}_`)) next[k] = v;
+      }
+      return next;
+    });
     setConfirmState(null);
     setToastMessage(`Đã xóa nhân sự ${employee.name}.`);
   };
@@ -748,12 +1002,12 @@ export const App: React.FC = () => {
       ...prev,
       [`${employeeId}_${dateStr}`]: entry,
     }));
-    setHasUnsavedChanges(true);
   };
 
   // Clear all schedule & staff data
   const handleConfirmRestoreSample = () => {
-    setCurrentMonday(SAMPLE_WEEK_MONDAY);
+    skipNextAutoSaveRef.current = true;
+    setCurrentMonday(todayMonday);
     setEmployees([]);
     setShifts([]);
     setAvailability({});
@@ -762,7 +1016,15 @@ export const App: React.FC = () => {
     setEvents([]);
     setLastScheduledAt('');
     setSavedAt('');
-    setHasUnsavedChanges(false);
+    setActiveRoleFilter(null);
+    setActiveOverBudgetFilter(false);
+    setSearchQuery('');
+    setAiError(null);
+    setAiCoverageGaps([]);
+    setAiShortageNotes([]);
+    setAiReviewSummary(null);
+    setAiTightDays([]);
+    setAiSummary(null);
     writeDismissedFormTokens(new Set());
     writeSavedSnapshot({
       employees: [],
@@ -823,32 +1085,46 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setConfirmState({ type: 'restoreSample' })}
-              className="font-semibold text-[#274D54] underline decoration-[#135B64]/60 underline-offset-2 transition-colors hover:text-[#0F4C54]"
+              className="font-semibold text-[#274D54] underline decoration-[#0F4C54]/50 underline-offset-2 transition-colors hover:text-[#0F4C54]"
             >
               Xóa toàn bộ lịch
             </button>
           </div>
 
-          <div className="flex items-center gap-3 font-medium text-[#274D54]">
-            {hasUnsavedChanges ? (
-              <>
+          <div className="flex flex-wrap items-center gap-3 font-medium text-[#274D54]">
+            <div className="flex items-center gap-2 font-semibold text-[#0C4148]">
+              <span>{savedAt ? `Đã tự động lưu (${savedAt})` : 'Tự động lưu'}</span>
+              <span className="h-2.5 w-2.5 rounded-full bg-[#2B7A84]" />
+            </div>
+
+            <span className="text-[#9AC0C6]">|</span>
+
+            {isAuthenticated ? (
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#9ECAD0] bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#0F4C54]">
+                  <span className="h-2 w-2 rounded-full bg-[#1E8E6E]" />
+                  <span className="max-w-[160px] truncate">
+                    {authUser?.displayName || authUser?.email || 'Đã đăng nhập'}
+                  </span>
+                </span>
                 <button
                   type="button"
-                  onClick={handleRevertToSaved}
-                  className="font-semibold text-[#274D54] underline decoration-[#135B64]/60 underline-offset-2 transition-colors hover:text-[#0F4C54]"
+                  onClick={() => void handleSignOut()}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#A6C9CE] bg-white px-3 py-1 text-xs font-bold text-[#0F2C30] transition-colors hover:border-[#E2B4B0] hover:bg-[#FDF2F2] hover:text-[#8F2420] whitespace-nowrap"
                 >
-                  Hoàn tác bản đã lưu
+                  <LogOut className="h-3 w-3" />
+                  <span>Đăng xuất</span>
                 </button>
-                <div className="flex items-center gap-1.5 font-bold text-[#8F2D06]">
-                  <span>Có lịch mới chưa lưu</span>
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#D9531E]" />
-                </div>
-              </>
-            ) : (
-              <div className="flex items-center gap-2 font-semibold text-[#0C4148]">
-                <span>{savedAt ? `Đã lưu cố định (${savedAt})` : 'Chưa lưu bản lịch nào'}</span>
-                <span className="h-2.5 w-2.5 rounded-full bg-[#19ABB5]" />
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0F4C54] px-3.5 py-1 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-[#093338] whitespace-nowrap"
+              >
+                <LogIn className="h-3 w-3" />
+                <span>Đăng nhập</span>
+              </button>
             )}
           </div>
         </div>
@@ -880,7 +1156,7 @@ export const App: React.FC = () => {
                 aria-expanded={weekMenuOpen}
                 aria-haspopup="listbox"
               >
-                <Calendar className="h-4 w-4 text-[#19ABB5]" />
+                <Calendar className="h-4 w-4 text-[#2B7A84]" />
                 <span>Tuần</span>
                 <ChevronDown className="h-3.5 w-3.5 text-[#274D54]" />
               </button>
@@ -938,15 +1214,15 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setCurrentMonday(SAMPLE_WEEK_MONDAY)}
+              onClick={() => setCurrentMonday(todayMonday)}
               className={`no-print inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                 isDefaultCurrentWeek
                   ? 'border-[#96D0D7] bg-[#E3F5F7] text-[#0F4C54]'
                   : 'border-[#B8D2D6] bg-white text-[#274D54] hover:border-[#72B6BE] hover:bg-[#E3F5F7] hover:text-[#0F4C54]'
               }`}
-              title="Quay về tuần hiện tại (7–13/12/2026)"
+              title={`Quay về tuần hiện tại (${formatCompactWeekRange(todayMonday)})`}
             >
-              <Sparkles className="h-3.5 w-3.5 text-[#19ABB5]" />
+              <Sparkles className="h-3.5 w-3.5 text-[#2B7A84]" />
               <span>Tuần hiện tại</span>
             </button>
           </div>
@@ -968,11 +1244,9 @@ export const App: React.FC = () => {
               disabled={isSchedulingAI}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#0F4C54] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#093338] disabled:cursor-not-allowed disabled:opacity-70 whitespace-nowrap"
             >
-              {isSchedulingAI ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
-              )}
+              <Sparkles
+                className={`h-3.5 w-3.5 ${isSchedulingAI ? 'animate-spin' : ''}`}
+              />
               <span>
                 {aiScheduleStep === 'reviewing'
                   ? 'AI đang xem Đăng ký thời gian...'
@@ -987,8 +1261,8 @@ export const App: React.FC = () => {
         {/* Live 2-Step AI Progress Indicator */}
         {isSchedulingAI && (
           <div className="no-print mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-[#8ABAC0] bg-[#E3F5F7] px-4 py-2.5 text-xs font-bold text-[#0F4C54]">
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-            <span className={aiScheduleStep === 'reviewing' ? 'text-[#0F2C30]' : 'text-[#0F766E]'}>
+            <Sparkles className="h-4 w-4 shrink-0 animate-spin" />
+            <span className={aiScheduleStep === 'reviewing' ? 'text-[#0F2C30]' : 'text-[#0F4C54]'}>
               {aiScheduleStep === 'reviewing' ? '1. Đang xem dữ liệu bên Đăng ký thời gian...' : '✓ 1. Đã xem xong Đăng ký thời gian'}
             </span>
             <span aria-hidden="true" className="text-[#72B6BE]">→</span>
@@ -1002,11 +1276,16 @@ export const App: React.FC = () => {
         <nav className="no-print mt-5 flex items-center justify-between border-b border-[#B8D2D6]">
           <div className="flex items-center gap-6">
             {(
-              [
-                { id: 'schedule', label: 'Lịch xếp' },
-                { id: 'availability', label: 'Đăng ký thời gian' },
-                { id: 'staff', label: 'Hồ sơ nhân sự' },
-              ] as Array<{ id: ActiveTab; label: string }>
+              (isAuthenticated
+                ? [
+                    { id: 'schedule', label: 'Lịch xếp' },
+                    { id: 'availability', label: 'Đăng ký thời gian' },
+                    { id: 'staff', label: 'Hồ sơ nhân sự' },
+                  ]
+                : [
+                    { id: 'schedule', label: 'Lịch xếp' },
+                    { id: 'availability', label: 'Đăng ký thời gian' },
+                  ]) as Array<{ id: ActiveTab; label: string }>
             ).map((tab) => {
               const isActive = activeTab === tab.id;
               return (
@@ -1032,7 +1311,24 @@ export const App: React.FC = () => {
         </nav>
 
         {/* Tab Content */}
-        <div className="mt-4">
+        <div className="mt-4 space-y-3.5">
+          {aiError && (
+            <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#E2B4B0] bg-[#FDF2F2] px-4 py-3 text-xs font-semibold text-[#8F2420]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{aiError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiError(null)}
+                className="rounded p-0.5 text-[#8F2420] hover:bg-[#F7DCDA]"
+                aria-label="Đóng thông báo lỗi"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {activeTab === 'schedule' && (
             <div className="space-y-3.5">
               {/* Role Filter Bar + Dư định biên row + nút Lưu dưới chữ OFF thục lề sang phải */}
@@ -1063,30 +1359,6 @@ export const App: React.FC = () => {
                             />
                             <span>{cfg.filterLabel}</span>
                           </button>
-
-                          <button
-                            type="button"
-                            onClick={handleSaveSchedule}
-                            title={
-                              hasUnsavedChanges
-                                ? 'Bấm Lưu để cố định toàn bộ lịch mới'
-                                : savedAt
-                                  ? `Đã lưu cố định lúc ${savedAt}`
-                                  : 'Bấm Lưu để cố định lịch làm việc'
-                            }
-                            className={`hidden md:inline-flex md:absolute md:top-full md:left-5 md:mt-2 z-10 items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
-                              hasUnsavedChanges
-                                ? 'border-[#0F4C54] bg-[#0F4C54] text-white shadow-xs hover:bg-[#093338]'
-                                : 'border-[#72B6BE] bg-[#E3F5F7] text-[#0C4148] hover:bg-[#D2EFF2]'
-                            }`}
-                          >
-                            {hasUnsavedChanges ? (
-                              <Save className="h-3.5 w-3.5" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            <span>Lưu</span>
-                          </button>
                         </div>
                       );
                     }
@@ -1115,7 +1387,7 @@ export const App: React.FC = () => {
                   })}
                 </div>
 
-                {/* Second legend row: Dư định biên (máy xếp để đủ ngày công) + mobile Save fallback */}
+                {/* Second legend row: Dư định biên (máy xếp để đủ ngày công) */}
                 <div className="flex min-h-[30px] flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
@@ -1125,57 +1397,24 @@ export const App: React.FC = () => {
                     }}
                     className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs transition-all whitespace-nowrap ${
                       activeOverBudgetFilter
-                        ? 'border-2 border-[#D9531E] bg-white font-bold text-[#8F2D06] shadow-xs'
-                        : 'border border-[#C8DFE3] bg-white/80 font-semibold text-[#0F2C30] hover:border-[#D9531E]/60 hover:bg-white'
+                        ? 'border-2 border-[#C95B2B] bg-white font-bold text-[#8B3512] shadow-xs'
+                        : 'border border-[#C8DFE3] bg-white/80 font-semibold text-[#0F2C30] hover:border-[#C95B2B]/60 hover:bg-white'
                     }`}
                   >
-                    <span className="h-4 w-5 shrink-0 rounded-[4px] border-2 border-dashed border-[#D9531E] bg-white" />
+                    <span className="h-4 w-5 shrink-0 rounded-[4px] border-2 border-dashed border-[#C95B2B] bg-white" />
                     <span>Dư định biên (máy xếp để đủ ngày công)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveSchedule}
-                    className={`inline-flex md:hidden items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
-                      hasUnsavedChanges
-                        ? 'border-[#0F4C54] bg-[#0F4C54] text-white shadow-xs hover:bg-[#093338]'
-                        : 'border-[#72B6BE] bg-[#E3F5F7] text-[#0C4148] hover:bg-[#D2EFF2]'
-                    }`}
-                  >
-                    {hasUnsavedChanges ? (
-                      <Save className="h-3.5 w-3.5" />
-                    ) : (
-                      <Check className="h-3.5 w-3.5" />
-                    )}
-                    <span>Lưu</span>
                   </button>
                 </div>
               </div>
 
-              {/* AI Error or Unfillable Role Gap Alert */}
-              {aiError && (
-                <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#E0A899] bg-[#FBECE8] px-4 py-3 text-xs font-semibold text-[#9B1C1C]">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{aiError}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setAiError(null)}
-                    className="rounded p-0.5 text-[#9B1C1C] hover:bg-[#FADBD2]"
-                    aria-label="Đóng thông báo lỗi"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+              {/* Unfillable Role Gap Alert */}
 
               {aiCoverageGaps.length > 0 && (
-                <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#D99B26] bg-[#FEF3C7] px-4 py-3 text-xs font-semibold text-[#5C3404]">
+                <div className="no-print flex items-start justify-between gap-3 rounded-xl border border-[#DFAC46] bg-[#FEF7E6] px-4 py-3 text-xs font-semibold text-[#6B4008]">
                   <div className="space-y-1">
                     <div className="flex items-center gap-1.5 font-bold">
                       <AlertTriangle className="h-4 w-4 shrink-0" />
-                      <span>Một số ngày chưa đủ nhân sự rảnh cho định biên bắt buộc (2 Host, 1 Booking, 1 Cashier, 1 Shift leader, Server):</span>
+                      <span>Một số ngày chưa đủ nhân sự rảnh cho định biên bắt buộc (1 Host, 1 Service, 1 Booking, 1 Cashier, 1 Shift leader và mỗi người 1 ngày OFF):</span>
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 pl-5.5">
                       {aiCoverageGaps.map((g) => (
@@ -1188,7 +1427,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setAiCoverageGaps([])}
-                    className="rounded p-0.5 text-[#5C3404] hover:bg-[#FDE68A]"
+                    className="rounded p-0.5 text-[#6B4008] hover:bg-[#FCE8B2]"
                     aria-label="Đóng cảnh báo"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -1232,7 +1471,7 @@ export const App: React.FC = () => {
                       setAiTightDays([]);
                       setAiSummary(null);
                     }}
-                    className="rounded p-0.5 text-[#0F4C54] hover:bg-[#C7EEF2]"
+                    className="rounded p-0.5 text-[#0F4C54] hover:bg-[#D0EFF3]"
                     aria-label="Đóng ghi chú AI"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -1248,7 +1487,7 @@ export const App: React.FC = () => {
                       type="checkbox"
                       checked={hideEmptyEmployees}
                       onChange={(e) => setHideEmptyEmployees(e.target.checked)}
-                      className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#19ABB5]"
+                      className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#2B7A84]"
                     />
                     <span>Ẩn người không có ca trong tuần</span>
                   </label>
@@ -1314,7 +1553,7 @@ export const App: React.FC = () => {
                           key={day.dateStr}
                           className={`flex flex-col rounded-lg border p-3 ${
                             hasNoOneWorking
-                              ? 'border-[#D9531E] bg-[#FFF5F2]'
+                              ? 'border-[#C95B2B] bg-[#FDF4EF]'
                               : 'border-[#C8DFE3] bg-[#F5FAFB]'
                           }`}
                         >
@@ -1323,11 +1562,11 @@ export const App: React.FC = () => {
                               {day.dayShort} {day.displayDate}
                             </span>
                             {hasNoOneWorking ? (
-                              <span className="rounded-full bg-[#B91C1C] px-2 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+                              <span className="rounded-full bg-[#B4322C] px-2 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
                                 Không ai có ca
                               </span>
                             ) : totalNoWorkCount === 0 ? (
-                              <span className="rounded-full bg-[#A7F3D0] px-2 py-0.5 text-[10px] font-bold text-[#064E3B] whitespace-nowrap">
+                              <span className="rounded-full bg-[#CFF1E3] px-2 py-0.5 text-[10px] font-bold text-[#0E4D3B] whitespace-nowrap">
                                 Đi làm đủ
                               </span>
                             ) : (
@@ -1346,7 +1585,7 @@ export const App: React.FC = () => {
                               <>
                                 {unassignedEmployees.length > 0 && (
                                   <div>
-                                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#8F2D06]">
+                                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#8B3512]">
                                       Chưa xếp ca ({unassignedEmployees.length})
                                     </div>
                                     <div className="mt-1 flex flex-wrap gap-1">
@@ -1361,7 +1600,7 @@ export const App: React.FC = () => {
                                               editingShift: null,
                                             })
                                           }
-                                          className="rounded-md border border-[#D99B26] bg-[#FDE68A] px-2 py-0.5 text-left text-[11px] font-bold text-[#5C3404] transition-colors hover:brightness-95"
+                                          className="rounded-md border border-[#D99F2B] bg-[#FEF0B8] px-2 py-0.5 text-left text-[11px] font-bold text-[#5C3A06] transition-colors hover:brightness-95"
                                         >
                                           {emp.name}
                                         </button>
@@ -1411,6 +1650,7 @@ export const App: React.FC = () => {
                 days={weekDays}
                 shifts={shifts}
                 events={events}
+                todayDateStr={vietnamTodayStr}
                 activeRoleFilter={activeRoleFilter}
                 activeOverBudgetFilter={activeOverBudgetFilter}
                 hideEmptyEmployees={hideEmptyEmployees}
@@ -1436,10 +1676,12 @@ export const App: React.FC = () => {
               employees={employees}
               days={weekDays}
               currentMonday={currentMonday}
+              todayDateStr={vietnamTodayStr}
               availability={availability}
               submittedWeekKeys={submittedWeekKeys}
               formMetaByEmpWeek={formMetaByEmpWeek}
               isSyncingForms={isSyncingForms}
+              canManage={isAuthenticated}
               aiError={aiError}
               onDismissError={() => setAiError(null)}
               onPrevWeek={() => setCurrentMonday((m) => addDays(m, -7))}
@@ -1450,10 +1692,11 @@ export const App: React.FC = () => {
               onAddStaff={() =>
                 setStaffModalState({ open: true, editingEmployee: null })
               }
+              onQuickAddStaffWithId={handleQuickAddStaffWithId}
             />
           )}
 
-          {activeTab === 'staff' && (
+          {isAuthenticated && activeTab === 'staff' && (
             <StaffTab
               employees={employees}
               onAddStaff={() =>
@@ -1497,6 +1740,7 @@ export const App: React.FC = () => {
       {staffModalState.open && (
         <StaffModal
           editingEmployee={staffModalState.editingEmployee}
+          existingEmployees={employees}
           onSave={handleSaveStaff}
           onClose={() => setStaffModalState({ open: false, editingEmployee: null })}
         />
@@ -1521,6 +1765,17 @@ export const App: React.FC = () => {
           confirmTone="danger"
           onConfirm={handleConfirmRestoreSample}
           onCancel={() => setConfirmState(null)}
+        />
+      )}
+
+      {loginModalOpen && (
+        <LoginModal
+          onClose={() => setLoginModalOpen(false)}
+          onSuccess={(user, token) => {
+            setAuthUser(user);
+            setAuthToken(token);
+            setToastMessage(`Đã đăng nhập: ${user.displayName || user.email}`);
+          }}
         />
       )}
     </div>

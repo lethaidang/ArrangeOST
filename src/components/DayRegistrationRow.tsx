@@ -6,7 +6,7 @@ import type {
   DayColumn,
   ShiftRole,
 } from '../types/schedule';
-import { TODAY_BUSINESS_DATE } from '../data/initialData';
+import { getVietnamDateISO } from '../utils/dateUtils';
 import { ROLE_CONFIGS, WORK_ROLES } from '../utils/shiftUtils';
 
 export const FORM_TIME_PRESETS: Array<{
@@ -36,7 +36,7 @@ export function getNormalizedSlots(entry: AvailabilityEntry): AvailabilitySlot[]
     {
       startTime: entry.startTime || '06:00',
       endTime: entry.endTime || '14:00',
-      role: entry.role ?? 'Server',
+      role: entry.role ?? 'Service',
     },
   ];
 }
@@ -51,17 +51,20 @@ interface DayRegistrationRowProps {
   day: DayColumn;
   entry: AvailabilityEntry | undefined;
   defaultRole?: ShiftRole;
+  todayDateStr?: string;
   onChange: (nextEntry: AvailabilityEntry) => void;
 }
 
 export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
   day,
   entry,
-  defaultRole = 'Server',
+  defaultRole = 'Service',
+  todayDateStr,
   onChange,
 }) => {
   const [customSlotIndices, setCustomSlotIndices] = useState<Record<number, boolean>>({});
-  const isToday = day.dateStr === TODAY_BUSINESS_DATE;
+  const activeTodayStr = todayDateStr ?? getVietnamDateISO();
+  const isToday = day.dateStr === activeTodayStr;
 
   const commitSlots = (nextSlots: AvailabilitySlot[], note?: string) => {
     const first = nextSlots[0];
@@ -80,27 +83,27 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
     return (
       <div
         className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed px-4 py-3 transition-colors ${
-          isToday ? 'border-[#13919C] bg-[#F4FBFB]' : 'border-[#B8D2D6] bg-white'
+          isToday ? 'border-[#148A95] bg-[#F2FAFC]' : 'border-[#B8D2D6] bg-white'
         }`}
       >
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <span
               className={`w-7 text-sm font-extrabold ${
-                isToday ? 'text-[#0D9488]' : 'text-[#0F2C30]'
+                isToday ? 'text-[#0F4C54]' : 'text-[#0F2C30]'
               }`}
             >
               {day.dayShort}
             </span>
             <span
               className={`font-mono-tabular w-12 text-xs font-semibold ${
-                isToday ? 'text-[#0D9488]' : 'text-[#64748B]'
+                isToday ? 'text-[#0F4C54]' : 'text-[#4C6E75]'
               }`}
             >
               {day.displayDate}
             </span>
             {isToday && (
-              <span className="rounded bg-[#0D9488] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+              <span className="rounded bg-[#0F4C54] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
                 Hôm nay
               </span>
             )}
@@ -113,13 +116,13 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                 { startTime: '06:00', endTime: '14:00', role: defaultRole },
               ])
             }
-            className="rounded-lg border border-dashed border-[#B8D2D6] bg-[#F8FCFD] px-3 py-1.5 text-xs font-bold text-[#64748B] transition-colors hover:border-[#0D9488] hover:bg-[#E3F5F7] hover:text-[#0F4C54]"
+            className="rounded-lg border border-dashed border-[#A6C9CE] bg-[#F5FAFB] px-3 py-1.5 text-xs font-bold text-[#274D54] transition-colors hover:border-[#0F4C54] hover:bg-[#E3F5F7] hover:text-[#0F4C54]"
           >
             Chưa gửi form
           </button>
         </div>
 
-        <span className="text-xs font-semibold text-[#64748B]">Chưa gửi form</span>
+        <span className="text-xs font-semibold text-[#4C6E75]">Chưa gửi form</span>
       </div>
     );
   }
@@ -127,24 +130,23 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
   // OFF / Busy state
   if (!entry.available) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FAD1D8] bg-[#FFF1F2] px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C3D5D9] bg-[#EEF4F6] px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="w-7 text-sm font-extrabold text-[#0F2C30]">
               {day.dayShort}
             </span>
-            <span className="font-mono-tabular w-12 text-xs font-semibold text-[#475569]">
+            <span className="font-mono-tabular w-12 text-xs font-semibold text-[#3C6269]">
               {day.displayDate}
             </span>
             {isToday && (
-              <span className="rounded bg-[#0D9488] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+              <span className="rounded bg-[#0F4C54] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
                 Hôm nay
               </span>
             )}
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#F5C6CE] bg-white px-3 py-1 text-xs font-extrabold text-[#BE123C]">
-            <span className="h-2.5 w-2.5 rounded-[3px] bg-[#334155]" />
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#35494E] bg-[#4A6268] px-3 py-1 text-xs font-extrabold text-white">
             <span>BẬN / OFF</span>
           </span>
 
@@ -160,7 +162,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
               })
             }
             placeholder="Nghỉ tuần"
-            className="w-40 bg-transparent text-xs font-semibold text-[#BE123C] placeholder:text-[#E11D48]/60 focus:border-b focus:border-[#BE123C] focus:outline-none sm:w-52"
+            className="w-40 bg-transparent text-xs font-semibold text-[#274D54] placeholder:text-[#5B7C82] focus:border-b focus:border-[#4A6268] focus:outline-none sm:w-52"
           />
         </div>
 
@@ -169,7 +171,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
           onClick={() =>
             commitSlots([{ startTime: '06:00', endTime: '14:00', role: defaultRole }])
           }
-          className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-bold text-[#0F2C30] transition-colors hover:bg-[#F8FAFC] whitespace-nowrap"
+          className="inline-flex items-center gap-1 rounded-lg border border-[#A6C9CE] bg-white px-3 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#E3F5F7] whitespace-nowrap"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Đi làm</span>
@@ -185,8 +187,8 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
     <div
       className={`rounded-xl border px-3.5 py-3 transition-colors sm:px-4 ${
         isToday
-          ? 'border-[#0D9488] bg-white shadow-2xs'
-          : 'border-[#DCEBEF] bg-[#FAFCFD]'
+          ? 'border-[#0F4C54] bg-white shadow-2xs'
+          : 'border-[#C8DFE3] bg-[#F7FBFC]'
       }`}
     >
       {slots.map((slot, slotIdx) => {
@@ -195,7 +197,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
           Boolean(customSlotIndices[slotIdx]) || matchedPreset === null;
         const roleKey: ShiftRole =
           slot.role && ROLE_CONFIGS[slot.role] ? slot.role : defaultRole;
-        const roleCfg = ROLE_CONFIGS[roleKey] ?? ROLE_CONFIGS.Server;
+        const roleCfg = ROLE_CONFIGS[roleKey] ?? ROLE_CONFIGS.Service;
 
         const handleUpdateSlot = (patch: Partial<AvailabilitySlot>) => {
           const next = slots.map((s, i) => (i === slotIdx ? { ...s, ...patch } : s));
@@ -239,20 +241,20 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                   <div className="flex items-center gap-2 pr-1">
                     <span
                       className={`w-7 text-sm font-extrabold ${
-                        isToday ? 'text-[#0D9488]' : 'text-[#0F2C30]'
+                        isToday ? 'text-[#0F4C54]' : 'text-[#0F2C30]'
                       }`}
                     >
                       {day.dayShort}
                     </span>
                     <span
                       className={`font-mono-tabular w-12 text-xs font-semibold ${
-                        isToday ? 'text-[#0D9488]' : 'text-[#475569]'
+                        isToday ? 'text-[#0F4C54]' : 'text-[#3C6269]'
                       }`}
                     >
                       {day.displayDate}
                     </span>
                     {isToday && (
-                      <span className="rounded bg-[#0D9488] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
+                      <span className="rounded bg-[#0F4C54] px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap">
                         Hôm nay
                       </span>
                     )}
@@ -265,8 +267,8 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                 <span
                   className={`rounded-md px-2.5 py-1 text-xs font-bold whitespace-nowrap ${
                     slotIdx === 0
-                      ? 'bg-[#E8EEF0] text-[#334155]'
-                      : 'bg-[#FEF3C7] text-[#92400E]'
+                      ? 'bg-[#E3F0F3] text-[#1A3D44]'
+                      : 'bg-[#FEF0B8] text-[#5C3A06]'
                   }`}
                 >
                   Ca {slotIdx + 1}
@@ -290,7 +292,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                       });
                     }
                   }}
-                  className="font-mono-tabular rounded-lg border border-[#C6DCE0] bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F2C30] focus:border-[#0D9488] focus:outline-none"
+                  className="font-mono-tabular rounded-lg border border-[#B8D2D6] bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F2C30] focus:border-[#0F4C54] focus:outline-none"
                 >
                   {FORM_TIME_PRESETS.map((p) => (
                     <option key={p.value} value={p.value}>
@@ -302,7 +304,13 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
 
                 {/* Inline Custom Start-End Time Pickers */}
                 {isCustomMode && (
-                  <div className="inline-flex items-center gap-1 rounded-lg border border-[#C6DCE0] bg-white px-2 py-1">
+                  <div
+                    className={`inline-flex items-center gap-1 rounded-lg border bg-white px-2 py-1 ${
+                      slot.startTime >= slot.endTime
+                        ? 'border-[#B4322C] ring-1 ring-[#B4322C]/30'
+                        : 'border-[#B8D2D6]'
+                    }`}
+                  >
                     <input
                       type="time"
                       value={slot.startTime}
@@ -311,7 +319,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                       }
                       className="font-mono-tabular text-xs font-bold text-[#0F2C30] focus:outline-none"
                     />
-                    <span className="text-xs font-bold text-[#64748B]">-</span>
+                    <span className="text-xs font-bold text-[#4C6E75]">-</span>
                     <input
                       type="time"
                       value={slot.endTime}
@@ -323,8 +331,14 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                   </div>
                 )}
 
+                {isCustomMode && slot.startTime >= slot.endTime && (
+                  <span className="text-[11px] font-bold text-[#B4322C]">
+                    Giờ ra phải sau giờ vào
+                  </span>
+                )}
+
                 {/* Role Selector with Color Swatch */}
-                <div className="relative inline-flex items-center rounded-lg border border-[#C6DCE0] bg-white pl-2.5 pr-1.5 py-1">
+                <div className="relative inline-flex items-center rounded-lg border border-[#B8D2D6] bg-white pl-2.5 pr-1.5 py-1">
                   <span
                     className="h-3 w-3 shrink-0 rounded-[3px] border border-[#0F2C30]/25"
                     style={{ backgroundColor: roleCfg.swatchColor }}
@@ -353,7 +367,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                       <button
                         type="button"
                         onClick={handleAddCa2}
-                        className="rounded-lg bg-[#D8F3EE] px-2.5 py-1.5 text-xs font-bold text-[#0F766E] transition-colors hover:bg-[#BDECE4] whitespace-nowrap"
+                        className="rounded-lg bg-[#D5EFF2] px-2.5 py-1.5 text-xs font-bold text-[#0F4C54] transition-colors hover:bg-[#BFE5EA] whitespace-nowrap"
                       >
                         + Ca 2
                       </button>
@@ -368,7 +382,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                           note: 'Nghỉ tuần',
                         })
                       }
-                      className="rounded-lg bg-[#EAEFF2] px-2.5 py-1.5 text-xs font-bold text-[#475569] transition-colors hover:bg-[#DCE3E8] whitespace-nowrap"
+                      className="rounded-lg bg-[#E5EEF0] px-2.5 py-1.5 text-xs font-bold text-[#35494E] transition-colors hover:bg-[#D5E3E7] whitespace-nowrap"
                     >
                       OFF
                     </button>
@@ -379,7 +393,7 @@ export const DayRegistrationRow: React.FC<DayRegistrationRowProps> = ({
                     onClick={handleRemoveSlot}
                     title="Xóa ca này"
                     aria-label={`Xóa Ca ${slotIdx + 1}`}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FEE2E2] text-[#DC2626] transition-colors hover:bg-[#FECACA]"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FDF0EF] text-[#9B2C28] transition-colors hover:bg-[#F9DEDC]"
                   >
                     <X className="h-3.5 w-3.5 stroke-[2.5]" />
                   </button>

@@ -59,7 +59,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             onClick={onConfirm}
             className={`rounded-lg px-4 py-2 text-sm font-bold text-white transition-colors whitespace-nowrap ${
               confirmTone === 'danger'
-                ? 'bg-[#B91C1C] hover:bg-[#991B1B]'
+                ? 'bg-[#B4322C] hover:bg-[#942520]'
                 : 'bg-[#0F4C54] hover:bg-[#093338]'
             }`}
           >

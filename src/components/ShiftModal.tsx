@@ -28,9 +28,9 @@ interface PositionPillOption {
 }
 
 const POSITION_PILL_OPTIONS: PositionPillOption[] = [
-  { id: 'Server', label: 'Server', role: 'Server' },
+  { id: 'Service', label: 'Service', role: 'Service' },
   { id: 'Dọn bàn', label: 'Dọn bàn', role: 'Dọn bàn' },
-  { id: 'Expeditor', label: 'Expeditor', role: 'Server', subLabel: 'Expeditor' },
+  { id: 'Expeditor', label: 'Expeditor', role: 'Service', subLabel: 'Expeditor' },
   { id: 'Cashier dining', label: 'Cashier dining', role: 'Cashier', subLabel: 'Cashier dining' },
   { id: 'Cashier delivery', label: 'Cashier delivery', role: 'Cashier', subLabel: 'Cashier delivery' },
   { id: 'Host dining', label: 'Host dining', role: 'Host', subLabel: 'Host dining' },
@@ -80,7 +80,7 @@ function resolveOptionId(role: ShiftRole, subLabel?: string): string {
   const byRole = POSITION_PILL_OPTIONS.find((opt) => opt.role === role && !opt.subLabel);
   if (byRole) return byRole.id;
   const fallback = POSITION_PILL_OPTIONS.find((opt) => opt.role === role);
-  return fallback?.id ?? 'Server';
+  return fallback?.id ?? 'Service';
 }
 
 interface ShiftModalProps {
@@ -122,7 +122,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   );
 
   const defaultRole: ShiftRole =
-    employee.skills.find((s) => s !== 'OFF') ?? 'Server';
+    employee.skills.find((s) => s !== 'OFF') ?? 'Service';
 
   const hasOnlyOff =
     sortedCellShifts.length > 0 && sortedCellShifts.every((s) => s.role === 'OFF');
@@ -326,7 +326,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
               type="checkbox"
               checked={isOffDay}
               onChange={(e) => setIsOffDay(e.target.checked)}
-              className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#19ABB5]"
+              className="h-4 w-4 rounded border-[#7EAAB1] text-[#0F4C54] focus:ring-[#2B7A84]"
             />
             <span className="text-sm font-bold text-[#0F2C30]">OFF cả ngày</span>
           </label>
@@ -445,7 +445,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
           )}
 
           {validationWarnings.length > 0 && (
-            <div className="rounded-lg border border-[#E0A899] bg-[#FBECE8] px-3 py-2 text-xs font-bold text-[#9B1C1C]">
+            <div className="rounded-lg border border-[#E2B4B0] bg-[#FDF2F2] px-3 py-2 text-xs font-bold text-[#8F2420]">
               {validationWarnings.join(' · ')}
             </div>
           )}
@@ -479,7 +479,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                     onClick={() => toggleDate(wd.dateStr)}
                     className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs transition-colors ${
                       checked
-                        ? 'border-2 border-[#0F4C54] bg-[#D1F2F5] font-bold text-[#0A3F46]'
+                        ? 'border-2 border-[#0F4C54] bg-[#D0EFF3] font-bold text-[#0D434A]'
                         : 'border border-[#A6C9CE] bg-white font-semibold text-[#0F2C30] hover:bg-[#F3FAFB]'
                     }`}
                   >
@@ -504,7 +504,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                 onClick={toggleAllWeek}
                 className={`inline-flex items-center gap-1.5 rounded-full border-dashed px-3 py-1 text-xs transition-colors ${
                   allWeekChecked
-                    ? 'border-2 border-[#0F4C54] bg-[#D1F2F5] font-bold text-[#0A3F46]'
+                    ? 'border-2 border-[#0F4C54] bg-[#D0EFF3] font-bold text-[#0D434A]'
                     : 'border border-[#7EAAB1] bg-white font-semibold text-[#0F2C30] hover:bg-[#F3FAFB]'
                 }`}
               >
@@ -527,7 +527,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             <button
               type="button"
               onClick={() => onDeleteDayShifts(employee.id, day.dateStr)}
-              className="px-1 py-2 text-sm font-bold text-[#274D54] transition-colors hover:text-[#9B1C1C]"
+              className="px-1 py-2 text-sm font-bold text-[#274D54] transition-colors hover:text-[#8F2420]"
             >
               Xoá ngày này
             </button>

@@ -1,0 +1,9 @@
+[
+  {
+    "timestamp": "09:52:08 15/12/2026",
+    "source": "/api/ai-review-availability",
+    "status": 503,
+    "message": "Lỗi khi gọi AI xếp ca: {\"error\":{\"code\":503,\"message\":\"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\"status\":\"UNAVAILABLE\"}}",
+    "causeHint": "Máy chủ model Gemini (gemini-4-hydrogen) quá tải tạm thời (503 UNAVAILABLE). Đã nâng cấp retry và tự động chuyển sang model dự phòng gemini-3.5-flash-lite."
+  }
+]

@@ -131,7 +131,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Ví dụ: Cần tăng cường 2 Server, setup sân khấu trước 30 phút..."
+              placeholder="Ví dụ: Cần tăng cường 2 Service, setup sân khấu trước 30 phút..."
               className="mt-1.5 w-full resize-none rounded-lg border border-[#8FBAC0] px-3 py-2 text-sm font-medium text-[#0F2C30] placeholder:text-[#4C6E75] focus:border-[#0F4C54] focus:outline-none"
             />
           </div>
@@ -141,7 +141,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               <button
                 type="button"
                 onClick={() => onDelete(editingEvent.id)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E0A899] px-3 py-2 text-xs font-bold text-[#9B1C1C] hover:bg-[#FBECE8]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2B4B0] px-3 py-2 text-xs font-bold text-[#8F2420] hover:bg-[#FDF2F2]"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Xóa sự kiện

@@ -1,4 +1,5 @@
 import type {
+  AvailabilityEntry,
   AvailabilityMap,
   DayColumn,
   DayEvent,
@@ -11,6 +12,7 @@ import {
   STANDARD_SHIFT_SLOTS,
   createId,
   getShiftDurationHours,
+  normalizeShiftRole,
   timeToMinutes,
 } from './shiftUtils';
 
@@ -39,40 +41,150 @@ export const MANDATORY_DAILY_MINIMUMS: Array<{
   { role: 'Shift leader', minCount: 1, label: 'Shift leader' },
   { role: 'Cashier', minCount: 1, label: 'Cashier' },
   { role: 'Booking', minCount: 1, label: 'Booking' },
-  { role: 'Host', minCount: 2, label: 'Host' },
-  { role: 'Server', minCount: 1, label: 'Server' },
+  { role: 'Host', minCount: 1, label: 'Host' },
+  { role: 'Service', minCount: 1, label: 'Service' },
 ];
 
 const MANDATORY_MIN_MAP: Partial<Record<ShiftRole, number>> = {
   'Shift leader': 1,
   Cashier: 1,
   Booking: 1,
-  Host: 2,
-  Server: 1,
+  Host: 1,
+  Service: 1,
 };
 
 const ROLE_CROSS_COVER_FALLBACKS: Record<ShiftRole, ShiftRole[]> = {
-  'Shift leader': ['Booking', 'Cashier', 'Training', 'Host', 'Server', 'BKT shipper'],
-  Cashier: ['Shift leader', 'Host', 'Booking', 'Server', 'Training'],
-  Booking: ['Shift leader', 'BKT shipper', 'Training', 'Host', 'Cashier', 'Server'],
-  Host: ['Server', 'Booking', 'Cashier', 'Dọn bàn', 'Shift leader'],
-  Server: ['Dọn bàn', 'Host', 'Cashier', 'Booking', 'BKT shipper', 'Training', 'Shift leader'],
-  'Dọn bàn': ['Server', 'Host', 'BKT shipper'],
-  'BKT shipper': ['Booking', 'Dọn bàn', 'Server'],
-  Training: ['Shift leader', 'Booking', 'Server'],
+  'Shift leader': ['Booking', 'Cashier', 'Training', 'Host', 'Service', 'BKT shipper'],
+  Cashier: ['Shift leader', 'Host', 'Booking', 'Service', 'Training'],
+  Booking: ['Shift leader', 'BKT shipper', 'Training', 'Host', 'Cashier', 'Service'],
+  Host: ['Service', 'Booking', 'Cashier', 'Dọn bàn', 'Shift leader'],
+  Service: ['Dọn bàn', 'Host', 'Cashier', 'Booking', 'BKT shipper', 'Training', 'Shift leader'],
+  'Dọn bàn': ['Service', 'Host', 'BKT shipper'],
+  'BKT shipper': ['Booking', 'Dọn bàn', 'Service'],
+  Training: ['Shift leader', 'Booking', 'Service'],
   OFF: [],
 };
 
-function isValidWorkRole(role: string): role is ShiftRole {
-  return role in ROLE_CONFIGS && role !== 'OFF';
+interface EligibleSlotOption {
+  startTime: string;
+  endTime: string;
+  hours: number;
+  preferredRole?: ShiftRole;
 }
 
-function findMatchingStandardSlots(availStartMin: number, availEndMin: number) {
-  return STANDARD_SHIFT_SLOTS.filter((slot) => {
-    const sStart = timeToMinutes(slot.startTime);
-    const sEnd = timeToMinutes(slot.endTime);
-    return availStartMin <= sStart && availEndMin >= sEnd;
-  });
+function isValidWorkRole(role: string): role is ShiftRole {
+  const normalized = normalizeShiftRole(role);
+  return Boolean(normalized && normalized !== 'OFF');
+}
+
+function normalizeTimeHHMM(rawTime: string | undefined): string {
+  if (typeof rawTime !== 'string') return '';
+  const match = rawTime.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return '';
+  const hh = Math.min(23, Math.max(0, Number(match[1])));
+  const mm = Math.min(59, Math.max(0, Number(match[2])));
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function resolveWeekDateStr(
+  rawDate: string | undefined,
+  weekDays: DayColumn[],
+  weekDateSet: Set<string>
+): string | null {
+  if (!rawDate || typeof rawDate !== 'string') return null;
+  const trimmed = rawDate.trim();
+  if (weekDateSet.has(trimmed)) return trimmed;
+  // Support DD/MM or DD/MM/YYYY returned by LLM
+  const ddmm = trimmed.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?$/);
+  if (ddmm) {
+    const dStr = `${String(Number(ddmm[1])).padStart(2, '0')}/${String(Number(ddmm[2])).padStart(2, '0')}`;
+    const found = weekDays.find((d) => d.displayDate === dStr);
+    if (found) return found.dateStr;
+  }
+  return null;
+}
+
+function getAvailabilitySlotWindows(avail: AvailabilityEntry | undefined) {
+  if (!avail || !avail.available) return [];
+  if (Array.isArray(avail.slots) && avail.slots.length > 0) {
+    return avail.slots.map((sl) => ({
+      startTime: sl.startTime,
+      endTime: sl.endTime,
+      role: sl.role ?? avail.role,
+    }));
+  }
+  return [
+    {
+      startTime: avail.startTime,
+      endTime: avail.endTime,
+      role: avail.role,
+    },
+  ];
+}
+
+function getEligibleStandardSlotsForEntry(
+  avail: AvailabilityEntry | undefined
+): EligibleSlotOption[] {
+  const windows = getAvailabilitySlotWindows(avail);
+  if (windows.length === 0) return [];
+
+  const resultMap = new Map<string, EligibleSlotOption>();
+
+  for (const w of windows) {
+    const wStart = timeToMinutes(w.startTime);
+    const wEnd = timeToMinutes(w.endTime);
+    if (wEnd <= wStart) continue;
+
+    const exactMatches = STANDARD_SHIFT_SLOTS.filter((slot) => {
+      const sStart = timeToMinutes(slot.startTime);
+      const sEnd = timeToMinutes(slot.endTime);
+      return wStart <= sStart && wEnd >= sEnd;
+    });
+
+    if (exactMatches.length > 0) {
+      for (const slot of exactMatches) {
+        const key = `${slot.startTime}_${slot.endTime}`;
+        const existing = resultMap.get(key);
+        const prefRole = w.role && isValidWorkRole(w.role) ? w.role : undefined;
+        if (!existing || (!existing.preferredRole && prefRole)) {
+          resultMap.set(key, {
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            hours: slot.hours,
+            preferredRole: prefRole ?? existing?.preferredRole,
+          });
+        }
+      }
+    } else if (wEnd - wStart >= 210) {
+      // Custom availability window >= 3.5h that doesn't align cleanly on standard boundaries:
+      // pick the 4h/8h standard slot with highest overlap (>= 3h overlap)
+      let bestSlot: (typeof STANDARD_SHIFT_SLOTS)[number] | null = null;
+      let bestOverlap = 0;
+      for (const slot of STANDARD_SHIFT_SLOTS) {
+        const sStart = timeToMinutes(slot.startTime);
+        const sEnd = timeToMinutes(slot.endTime);
+        const overlap = Math.min(wEnd, sEnd) - Math.max(wStart, sStart);
+        if (overlap >= 180 && overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestSlot = slot;
+        }
+      }
+      if (bestSlot) {
+        const key = `${bestSlot.startTime}_${bestSlot.endTime}`;
+        const prefRole = w.role && isValidWorkRole(w.role) ? w.role : undefined;
+        if (!resultMap.has(key)) {
+          resultMap.set(key, {
+            startTime: bestSlot.startTime,
+            endTime: bestSlot.endTime,
+            hours: bestSlot.hours,
+            preferredRole: prefRole,
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(resultMap.values());
 }
 
 function slotsOverlap(
@@ -157,15 +269,12 @@ export function analyzeDailyCoverage(
 }
 
 /**
- * Reconciles AI-generated shift assignments with strict restaurant rules
- * and intelligent multi-tier shortage handling ("tự biết sắp xếp khi thiếu người"):
+ * Reconciles AI-generated shift assignments with strict restaurant rules:
  * - Preserves all `isManual` locked shifts untouched.
  * - Strictly enforces only the 6 standard working hour slots.
- * - Tier 1: Honors each employee's registered availability, skills, and `daysPerWeek`.
- * - Tier 2: Cross-covers missing specialist roles with available staff of closest affinity.
- * - Tier 3a: Splits/adds non-overlapping 4h standard shifts (<=12h/day) when headcount is short.
- * - Tier 3b: Calls in available staff beyond `daysPerWeek` (`isOverBudget: true`).
- * - Tier 4: Emergency backup coverage if critical daily minimums remain unfilled.
+ * - Daily minimum staffing: 1 Host, 1 Service, 1 Booking, 1 Cashier, 1 Shift leader.
+ * - Guarantees EVERY employee at least 1 OFF day per week ("mỗi người được 1 off lần").
+ * - Multi-tier shortage handling: cross-role cover and 4h split shifts without taking away anyone's OFF day.
  */
 export function reconcileAiSchedule(params: {
   employees: Employee[];
@@ -178,6 +287,14 @@ export function reconcileAiSchedule(params: {
   const { employees, weekDays, existingShifts, availability, events, aiAssignments } = params;
   const weekDateSet = new Set(weekDays.map((d) => d.dateStr));
   const empById = new Map(employees.map((e) => [e.id, e]));
+
+  // Every employee must get at least 1 OFF day in a 7-day week (max 6 work days)
+  const maxWorkDaysWithGuaranteedOff = Math.max(1, weekDays.length - 1);
+  const getRegularMaxDays = (emp: Employee) =>
+    Math.min(
+      emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5),
+      maxWorkDaysWithGuaranteedOff
+    );
 
   // Keep shifts outside this week and all manual-locked shifts inside this week
   const preservedShifts = existingShifts.filter(
@@ -205,7 +322,7 @@ export function reconcileAiSchedule(params: {
     }
   }
 
-  // Non-manual generated work shifts keyed by `${employeeId}_${dateStr}` (supports split 4h shifts)
+  // Non-manual generated work shifts keyed by `${employeeId}_${dateStr}`
   const aiWorkByCell = new Map<string, ShiftEntry[]>();
   const deferredAiSuggestions: AiShiftAssignment[] = [];
   const shortageNotesSet = new Set<string>();
@@ -216,10 +333,20 @@ export function reconcileAiSchedule(params: {
   const getCellTotalHours = (cellKey: string): number =>
     getCellWorkShifts(cellKey).reduce((sum, s) => sum + getShiftDurationHours(s), 0);
 
+  const canTakeWorkOnDate = (
+    empId: string,
+    dateStr: string,
+    maxAllowedDays: number
+  ): boolean => {
+    const workSet = empWorkDays.get(empId);
+    if (workSet?.has(dateStr)) return true; // Extra non-overlapping slot on an existing workday keeps OFF count intact
+    return (workSet?.size ?? 0) < maxAllowedDays;
+  };
+
   const canAddSlotToCell = (cellKey: string, startTime: string, endTime: string): boolean => {
     if (manualDayKeys.has(cellKey)) return false;
     const current = getCellWorkShifts(cellKey);
-    const addedHours = getShiftDurationHours({ role: 'Server', startTime, endTime });
+    const addedHours = getShiftDurationHours({ role: 'Service', startTime, endTime });
     if (getCellTotalHours(cellKey) + addedHours > 12) return false;
     return !current.some((s) => slotsOverlap(s.startTime, s.endTime, startTime, endTime));
   };
@@ -241,40 +368,53 @@ export function reconcileAiSchedule(params: {
     );
   };
 
-  // Pass 0: Accept valid AI-proposed assignments (preserving cross-role coverage if needed)
+  // Pass 0: Accept valid AI-proposed assignments for registered-available staff
+  // while strictly preserving at least 1 OFF day per employee.
   for (const raw of aiAssignments) {
     if (!raw || !raw.employeeId || !raw.date) continue;
-    if (!weekDateSet.has(raw.date)) continue;
+    const resolvedDate = resolveWeekDateStr(raw.date, weekDays, weekDateSet);
+    if (!resolvedDate) continue;
 
     const emp = empById.get(raw.employeeId);
     if (!emp) continue;
 
-    const cellKey = `${emp.id}_${raw.date}`;
+    const cellKey = `${emp.id}_${resolvedDate}`;
     if (manualDayKeys.has(cellKey)) continue;
-    if (!isValidWorkRole(raw.role)) continue;
+    const normalizedRole = normalizeShiftRole(raw.role);
+    if (!normalizedRole || normalizedRole === 'OFF') continue;
+
+    const normStart = normalizeTimeHHMM(raw.startTime);
+    const normEnd = normalizeTimeHHMM(raw.endTime);
 
     const avail = availability[cellKey];
-    const maxDays = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
-    const workSet = empWorkDays.get(emp.id);
-    const alreadyWorkingThisDay = getCellWorkShifts(cellKey).length > 0;
+    const regularMaxDays = getRegularMaxDays(emp);
 
-    if (!avail || !avail.available || (!alreadyWorkingThisDay && workSet && workSet.size >= maxDays)) {
-      deferredAiSuggestions.push(raw);
+    if (!avail || !avail.available || !canTakeWorkOnDate(emp.id, resolvedDate, regularMaxDays)) {
+      deferredAiSuggestions.push({
+        ...raw,
+        date: resolvedDate,
+        startTime: normStart || raw.startTime,
+        endTime: normEnd || raw.endTime,
+        role: normalizedRole,
+      });
       continue;
     }
 
-    const eligibleSlots = findMatchingStandardSlots(
-      timeToMinutes(avail.startTime),
-      timeToMinutes(avail.endTime)
-    );
+    const eligibleSlots = getEligibleStandardSlotsForEntry(avail);
     if (eligibleSlots.length === 0) {
-      deferredAiSuggestions.push(raw);
+      deferredAiSuggestions.push({
+        ...raw,
+        date: resolvedDate,
+        startTime: normStart || raw.startTime,
+        endTime: normEnd || raw.endTime,
+        role: normalizedRole,
+      });
       continue;
     }
 
     const chosenSlot =
       eligibleSlots.find(
-        (slot) => slot.startTime === raw.startTime && slot.endTime === raw.endTime
+        (slot) => slot.startTime === normStart && slot.endTime === normEnd
       ) ??
       eligibleSlots.find((slot) =>
         canAddSlotToCell(cellKey, slot.startTime, slot.endTime)
@@ -284,26 +424,26 @@ export function reconcileAiSchedule(params: {
       continue;
     }
 
-    const isCrossRole = !emp.skills.includes(raw.role);
+    const isCrossRole = !emp.skills.includes(normalizedRole);
     const subLabel =
-      raw.role === 'Cashier'
-        ? raw.subLabel || 'Cashier dining'
-        : raw.subLabel || undefined;
+      normalizedRole === 'Cashier'
+        ? raw.subLabel?.trim() || 'Cashier dining'
+        : undefined;
     const note =
       raw.note?.trim() ||
       (isCrossRole ? 'Hỗ trợ chéo vị trí khi thiếu người' : undefined);
 
     if (isCrossRole) {
       shortageNotesSet.add(
-        `${emp.name} hỗ trợ chéo vị trí ${ROLE_CONFIGS[raw.role].label}`
+        `${emp.name} hỗ trợ chéo vị trí ${ROLE_CONFIGS[normalizedRole].label}`
       );
     }
 
-    pushShiftToCell(emp.id, raw.date, {
+    pushShiftToCell(emp.id, resolvedDate, {
       id: createId('ai'),
       employeeId: emp.id,
-      date: raw.date,
-      role: raw.role,
+      date: resolvedDate,
+      role: normalizedRole,
       subLabel,
       startTime: chosenSlot.startTime,
       endTime: chosenSlot.endTime,
@@ -327,45 +467,77 @@ export function reconcileAiSchedule(params: {
     return count;
   };
 
+  // Staggered rotating OFF day per employee (for staff without an explicit OFF day in weekDays)
+  // Prevents Mon-Sat from consuming all staff workdays and leaving Sunday starved.
+  const rotatingOffDateByEmp = new Map<string, string>();
+  employees.forEach((emp, empIdx) => {
+    if (weekDays.length === 0) return;
+    const hasExplicitOff = weekDays.some((day) => {
+      const cellKey = `${emp.id}_${day.dateStr}`;
+      const avail = availability[cellKey];
+      const hasManualOff = preservedShifts.some(
+        (s) => s.employeeId === emp.id && s.date === day.dateStr && s.role === 'OFF'
+      );
+      return (
+        hasManualOff ||
+        (avail && !avail.available) ||
+        doesNoteIndicateDayOff(emp.note, avail?.note, day)
+      );
+    });
+    if (!hasExplicitOff) {
+      // Pick the rotating day (preferring days where employee hasn't already been manually scheduled)
+      for (let offset = 0; offset < weekDays.length; offset++) {
+        const candidateDay = weekDays[(empIdx + offset) % weekDays.length];
+        if (!manualDayKeys.has(`${emp.id}_${candidateDay.dateStr}`)) {
+          rotatingOffDateByEmp.set(emp.id, candidateDay.dateStr);
+          break;
+        }
+      }
+    }
+  });
+
   // Multi-Tier Zero-Gap Repair Pass per day:
-  // Mandatory daily roles: 1 Shift leader, 1 Cashier, 1 Booking, 2 Host, 1 Server
+  // Mandatory daily roles: 1 Shift leader, 1 Cashier, 1 Booking, 1 Host, 1 Service
   for (const day of weekDays) {
     for (const req of MANDATORY_DAILY_MINIMUMS) {
       while (getDayRoleCount(day.dateStr, req.role) < req.minCount) {
         let filled = false;
 
-        // Tier 1: Free available employee with matching skill and < daysPerWeek
+        // Tier 1: Free registered-available employee with matching skill and < regularMaxDays (preserving rotating OFF day)
         const exactCandidates = employees
           .filter((emp) => {
+            if (rotatingOffDateByEmp.get(emp.id) === day.dateStr) return false;
             const cellKey = `${emp.id}_${day.dateStr}`;
             if (manualDayKeys.has(cellKey) || getCellWorkShifts(cellKey).length > 0) {
               return false;
             }
             const avail = availability[cellKey];
             if (!avail || !avail.available) return false;
-            const maxDays = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
-            const workSet = empWorkDays.get(emp.id);
-            if (workSet && workSet.size >= maxDays) return false;
-            const slots = findMatchingStandardSlots(
-              timeToMinutes(avail.startTime),
-              timeToMinutes(avail.endTime)
-            );
+            if (!canTakeWorkOnDate(emp.id, day.dateStr, getRegularMaxDays(emp))) {
+              return false;
+            }
+            const slots = getEligibleStandardSlotsForEntry(avail);
             return slots.length > 0 && emp.skills.includes(req.role);
           })
-          .sort(
-            (a, b) =>
+          .sort((a, b) => {
+            const aSlots = getEligibleStandardSlotsForEntry(availability[`${a.id}_${day.dateStr}`]);
+            const bSlots = getEligibleStandardSlotsForEntry(availability[`${b.id}_${day.dateStr}`]);
+            const aPref = aSlots.some((sl) => sl.preferredRole === req.role) ? 1 : 0;
+            const bPref = bSlots.some((sl) => sl.preferredRole === req.role) ? 1 : 0;
+            return (
+              bPref - aPref ||
               (empWorkDays.get(a.id)?.size ?? 0) - (empWorkDays.get(b.id)?.size ?? 0) ||
               (empWeeklyHours.get(a.id) ?? 0) - (empWeeklyHours.get(b.id) ?? 0)
-          );
+            );
+          });
 
         if (exactCandidates.length > 0) {
           const chosenEmp = exactCandidates[0];
           const avail = availability[`${chosenEmp.id}_${day.dateStr}`];
-          const slots = findMatchingStandardSlots(
-            timeToMinutes(avail.startTime),
-            timeToMinutes(avail.endTime)
-          );
-          const bestSlot = [...slots].sort((a, b) => b.hours - a.hours)[0];
+          const slots = getEligibleStandardSlotsForEntry(avail);
+          const bestSlot =
+            slots.find((sl) => sl.preferredRole === req.role) ??
+            [...slots].sort((a, b) => b.hours - a.hours)[0];
 
           pushShiftToCell(chosenEmp.id, day.dateStr, {
             id: createId('ai'),
@@ -404,24 +576,21 @@ export function reconcileAiSchedule(params: {
           }
         }
 
-        // Tier 2: Cross-skill cover from free available employee (< daysPerWeek)
+        // Tier 2: Cross-skill cover from free registered-available employee (< regularMaxDays, preserving rotating OFF day)
         if (!filled) {
           const crossCandidates = employees
             .filter((emp) => {
+              if (rotatingOffDateByEmp.get(emp.id) === day.dateStr) return false;
               const cellKey = `${emp.id}_${day.dateStr}`;
               if (manualDayKeys.has(cellKey) || getCellWorkShifts(cellKey).length > 0) {
                 return false;
               }
               const avail = availability[cellKey];
               if (!avail || !avail.available) return false;
-              const maxDays = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
-              const workSet = empWorkDays.get(emp.id);
-              if (workSet && workSet.size >= maxDays) return false;
-              const slots = findMatchingStandardSlots(
-                timeToMinutes(avail.startTime),
-                timeToMinutes(avail.endTime)
-              );
-              return slots.length > 0;
+              if (!canTakeWorkOnDate(emp.id, day.dateStr, getRegularMaxDays(emp))) {
+                return false;
+              }
+              return getEligibleStandardSlotsForEntry(avail).length > 0;
             })
             .sort(
               (a, b) =>
@@ -432,10 +601,7 @@ export function reconcileAiSchedule(params: {
           if (crossCandidates.length > 0) {
             const chosenEmp = crossCandidates[0];
             const avail = availability[`${chosenEmp.id}_${day.dateStr}`];
-            const slots = findMatchingStandardSlots(
-              timeToMinutes(avail.startTime),
-              timeToMinutes(avail.endTime)
-            );
+            const slots = getEligibleStandardSlotsForEntry(avail);
             const bestSlot = [...slots].sort((a, b) => b.hours - a.hours)[0];
 
             pushShiftToCell(chosenEmp.id, day.dateStr, {
@@ -494,11 +660,18 @@ export function reconcileAiSchedule(params: {
           }
         }
 
-        // Tier 2.8: Use Gemini AI's deferred shortage suggestion for this role & day if available
+        // Tier 2.8: Use Gemini AI's deferred suggestion (e.g. for unregistered staff)
+        // ONLY if employee still preserves >= 1 OFF day and is NOT marked explicit OFF
         if (!filled) {
           const matchingSuggestionIdx = deferredAiSuggestions.findIndex((s) => {
             if (s.date !== day.dateStr || s.role !== req.role) return false;
+            const emp = empById.get(s.employeeId);
+            if (!emp) return false;
             const cellKey = `${s.employeeId}_${s.date}`;
+            const avail = availability[cellKey];
+            if (avail && !avail.available) return false; // Respect explicit BẬN / OFF
+            if (doesNoteIndicateDayOff(emp.note, avail?.note, day)) return false;
+            if (!canTakeWorkOnDate(emp.id, s.date, maxWorkDaysWithGuaranteedOff)) return false;
             return !manualDayKeys.has(cellKey) && getCellWorkShifts(cellKey).length === 0;
           });
 
@@ -513,6 +686,8 @@ export function reconcileAiSchedule(params: {
               ) ?? STANDARD_SHIFT_SLOTS[3]; // 06:00-14:00 fallback
 
             if (emp) {
+              const isOver =
+                (empWorkDays.get(emp.id)?.size ?? 0) >= getRegularMaxDays(emp);
               pushShiftToCell(emp.id, day.dateStr, {
                 id: createId('ai'),
                 employeeId: emp.id,
@@ -522,33 +697,37 @@ export function reconcileAiSchedule(params: {
                 startTime: matchedSlot.startTime,
                 endTime: matchedSlot.endTime,
                 isManual: false,
-                isOverBudget: true,
-                note: suggestion.note || 'Tăng cường hỗ trợ khi thiếu người',
+                isOverBudget: isOver || Boolean(suggestion.isOverBudget),
+                note: suggestion.note || (isOver ? 'Tăng cường hỗ trợ khi thiếu người' : undefined),
               });
-              shortageNotesSet.add(
-                `${day.dayShort} ${day.displayDate}: Tăng cường ${emp.name} (${req.label})`
-              );
+              if (isOver) {
+                shortageNotesSet.add(
+                  `${day.dayShort} ${day.displayDate}: Tăng cường ${emp.name} (${req.label})`
+                );
+              }
               filled = true;
             }
           }
         }
 
-        // Tier 3a: Split 06:00-14:00 into 2x4h OR add a second non-overlapping 4h slot on available worker
+        // Tier 3a: Split 06:00-14:00 into 2x4h OR add a second non-overlapping 4h slot on a worker ALREADY working today
+        // (Does NOT reduce any employee's weekly OFF days)
         if (!filled) {
           for (const emp of employees) {
             const cellKey = `${emp.id}_${day.dateStr}`;
             if (manualDayKeys.has(cellKey)) continue;
-            const avail = availability[cellKey];
-            if (!avail || !avail.available) continue;
-
             const currentList = getCellWorkShifts(cellKey);
             if (currentList.length === 0) continue;
 
-            const slots = findMatchingStandardSlots(
-              timeToMinutes(avail.startTime),
-              timeToMinutes(avail.endTime)
-            );
-            const extra4hSlot = slots.find(
+            const avail = availability[cellKey];
+            const eligibleSlots = avail && avail.available
+              ? getEligibleStandardSlotsForEntry(avail)
+              : STANDARD_SHIFT_SLOTS.filter((s) => s.hours === 4).map((s) => ({
+                  ...s,
+                  preferredRole: undefined,
+                }));
+
+            const extra4hSlot = eligibleSlots.find(
               (slot) =>
                 slot.hours === 4 &&
                 canAddSlotToCell(cellKey, slot.startTime, slot.endTime)
@@ -574,7 +753,7 @@ export function reconcileAiSchedule(params: {
               break;
             }
 
-            // Can we split a single 06:00-14:00 shift into 06:00-10:00 + 10:00-14:00?
+            // Split a single 06:00-14:00 shift into 06:00-10:00 + 10:00-14:00
             if (
               currentList.length === 1 &&
               currentList[0].startTime === '06:00' &&
@@ -598,7 +777,6 @@ export function reconcileAiSchedule(params: {
                 isOverBudget: true,
                 note: 'Kiêm ca 4h khi thiếu người',
               });
-              // Adjust weekly hours (8h -> 4h + 4h = 8h, pushShiftToCell added +4h so subtract 4h from split)
               empWeeklyHours.set(
                 emp.id,
                 Math.max(0, (empWeeklyHours.get(emp.id) ?? 0) - 4)
@@ -612,7 +790,8 @@ export function reconcileAiSchedule(params: {
           }
         }
 
-        // Tier 3b: Extra day beyond daysPerWeek for an employee marked available on this day
+        // Tier 3b: Extra day beyond daysPerWeek for registered-available staff,
+        // STILL strictly capped at maxWorkDaysWithGuaranteedOff so every person gets 1 OFF day!
         if (!filled) {
           const overtimeCandidates = employees
             .filter((emp) => {
@@ -620,13 +799,12 @@ export function reconcileAiSchedule(params: {
               if (manualDayKeys.has(cellKey) || getCellWorkShifts(cellKey).length > 0) {
                 return false;
               }
+              if (!canTakeWorkOnDate(emp.id, day.dateStr, maxWorkDaysWithGuaranteedOff)) {
+                return false;
+              }
               const avail = availability[cellKey];
               if (!avail || !avail.available) return false;
-              const slots = findMatchingStandardSlots(
-                timeToMinutes(avail.startTime),
-                timeToMinutes(avail.endTime)
-              );
-              return slots.length > 0;
+              return getEligibleStandardSlotsForEntry(avail).length > 0;
             })
             .sort((a, b) => {
               const aOffNote = doesNoteIndicateDayOff(
@@ -653,10 +831,7 @@ export function reconcileAiSchedule(params: {
           if (overtimeCandidates.length > 0) {
             const chosenEmp = overtimeCandidates[0];
             const avail = availability[`${chosenEmp.id}_${day.dateStr}`];
-            const slots = findMatchingStandardSlots(
-              timeToMinutes(avail.startTime),
-              timeToMinutes(avail.endTime)
-            );
+            const slots = getEligibleStandardSlotsForEntry(avail);
             const bestSlot = [...slots].sort((a, b) => b.hours - a.hours)[0];
 
             pushShiftToCell(chosenEmp.id, day.dateStr, {
@@ -678,19 +853,26 @@ export function reconcileAiSchedule(params: {
           }
         }
 
-        // Tier 4: Emergency backup coverage if day still lacks critical staff
+        // Tier 4: Emergency backup coverage for unregistered staff (avoiding explicit OFF),
+        // STILL strictly capped at maxWorkDaysWithGuaranteedOff so every person gets 1 OFF day!
         if (!filled) {
           const emergencyCandidates = employees
             .filter((emp) => {
               const cellKey = `${emp.id}_${day.dateStr}`;
-              return !manualDayKeys.has(cellKey) && getCellWorkShifts(cellKey).length === 0;
+              if (manualDayKeys.has(cellKey) || getCellWorkShifts(cellKey).length > 0) {
+                return false;
+              }
+              if (!canTakeWorkOnDate(emp.id, day.dateStr, maxWorkDaysWithGuaranteedOff)) {
+                return false;
+              }
+              const avail = availability[cellKey];
+              // Do not overwrite an employee's explicit BẬN / OFF registration
+              if (avail && !avail.available) return false;
+              return true;
             })
             .sort((a, b) => {
               const aAvail = availability[`${a.id}_${day.dateStr}`];
               const bAvail = availability[`${b.id}_${day.dateStr}`];
-              // Prefer unregistered (undefined) over explicit OFF
-              const aExplicitOff = aAvail && !aAvail.available ? 1 : 0;
-              const bExplicitOff = bAvail && !bAvail.available ? 1 : 0;
               const aFixedNoteOff = doesNoteIndicateDayOff(a.note, aAvail?.note, day)
                 ? 1
                 : 0;
@@ -700,7 +882,7 @@ export function reconcileAiSchedule(params: {
 
               return (
                 aFixedNoteOff - bFixedNoteOff ||
-                aExplicitOff - bExplicitOff ||
+                (empWorkDays.get(a.id)?.size ?? 0) - (empWorkDays.get(b.id)?.size ?? 0) ||
                 getCrossSkillScore(b, req.role) - getCrossSkillScore(a, req.role) ||
                 (empWeeklyHours.get(a.id) ?? 0) - (empWeeklyHours.get(b.id) ?? 0)
               );
@@ -708,7 +890,6 @@ export function reconcileAiSchedule(params: {
 
           if (emergencyCandidates.length > 0) {
             const chosenEmp = emergencyCandidates[0];
-            // Pick balanced 8h shift (06:00-14:00 or 14:00-22:00 based on existing day coverage)
             const morningCount = Array.from(aiWorkByCell.entries()).filter(
               ([k, list]) =>
                 k.endsWith(`_${day.dateStr}`) &&
@@ -726,8 +907,8 @@ export function reconcileAiSchedule(params: {
               startTime: chosenSlot.startTime,
               endTime: chosenSlot.endTime,
               isManual: false,
-              isOverBudget: true,
-              note: 'Điều động hỗ trợ khẩn cấp khi thiếu người',
+              isOverBudget: (empWorkDays.get(chosenEmp.id)?.size ?? 0) >= getRegularMaxDays(chosenEmp),
+              note: 'Điều động hỗ trợ khi chưa đăng ký lịch',
             });
             shortageNotesSet.add(
               `${day.dayShort} ${day.displayDate}: Điều động ${chosenEmp.name} hỗ trợ ${req.label}`
@@ -739,40 +920,239 @@ export function reconcileAiSchedule(params: {
         if (!filled) break;
       }
     }
+  }
 
-    // Fill remaining available employees up to their daysPerWeek as Server / primary skill
+  // Surplus-Day Rebalance & Post-Rebalance Split Pass:
+  // If any day still misses a mandatory role (e.g. because Gemini AI's Pass 0 created a surplus shift on an earlier day),
+  // 1) split any eligible 06:00-14:00 or add a 4h slot on gapDay;
+  // 2) move a non-manual surplus shift from an over-staffed day to gapDay;
+  // 3) or split a coworker's 06:00-14:00 on another day to free a worker for gapDay.
+  for (const gapDay of weekDays) {
+    for (const req of MANDATORY_DAILY_MINIMUMS) {
+      while (getDayRoleCount(gapDay.dateStr, req.role) < req.minCount) {
+        let rebalanced = false;
+        const gapDateKey = gapDay.dateStr;
+
+        // Step R1: Try extra 4h slot or splitting 06:00-14:00 among staff already working gapDay
+        for (const emp of employees) {
+          const gapCellKey = `${emp.id}_${gapDateKey}`;
+          if (manualDayKeys.has(gapCellKey)) continue;
+          const currentList = getCellWorkShifts(gapCellKey);
+          if (currentList.length === 0) continue;
+
+          if (
+            currentList.length === 1 &&
+            currentList[0].startTime === '06:00' &&
+            currentList[0].endTime === '14:00'
+          ) {
+            const firstShift = currentList[0];
+            currentList[0] = {
+              ...firstShift,
+              endTime: '10:00',
+              note: 'Chia ca 4h khi thiếu người',
+            };
+            pushShiftToCell(emp.id, gapDateKey, {
+              id: createId('ai'),
+              employeeId: emp.id,
+              date: gapDateKey,
+              role: req.role,
+              subLabel: req.role === 'Cashier' ? 'Cashier dining' : undefined,
+              startTime: '10:00',
+              endTime: '14:00',
+              isManual: false,
+              isOverBudget: true,
+              note: 'Kiêm ca 4h khi thiếu người',
+            });
+            empWeeklyHours.set(
+              emp.id,
+              Math.max(0, (empWeeklyHours.get(emp.id) ?? 0) - 4)
+            );
+            rebalanced = true;
+            break;
+          }
+        }
+        if (rebalanced) continue;
+
+        const candidates = employees
+          .filter((emp) => {
+            const gapCellKey = `${emp.id}_${gapDateKey}`;
+            if (manualDayKeys.has(gapCellKey) || getCellWorkShifts(gapCellKey).length > 0) {
+              return false;
+            }
+            const gapAvail = availability[gapCellKey];
+            if (gapAvail && !gapAvail.available) return false;
+            return true;
+          })
+          .sort(
+            (a, b) =>
+              getCrossSkillScore(b, req.role) - getCrossSkillScore(a, req.role)
+          );
+
+        for (const emp of candidates) {
+          const gapAvail = availability[`${emp.id}_${gapDateKey}`];
+          if (doesNoteIndicateDayOff(emp.note, gapAvail?.note, gapDay)) continue;
+
+          // Step R2: Find another day where this employee has a single non-manual SURPLUS shift
+          for (const otherDay of weekDays) {
+            if (otherDay.dateStr === gapDateKey) continue;
+            const otherCellKey = `${emp.id}_${otherDay.dateStr}`;
+            if (manualDayKeys.has(otherCellKey)) continue;
+            const otherList = aiWorkByCell.get(otherCellKey);
+            if (!otherList || otherList.length !== 1) continue;
+            const surplusShift = otherList[0];
+            if (getDayRoleCount(otherDay.dateStr, surplusShift.role) <= (MANDATORY_MIN_MAP[surplusShift.role] ?? 0)) {
+              continue;
+            }
+
+            aiWorkByCell.delete(otherCellKey);
+            empWorkDays.get(emp.id)?.delete(otherDay.dateStr);
+            empWeeklyHours.set(
+              emp.id,
+              Math.max(0, (empWeeklyHours.get(emp.id) ?? 0) - getShiftDurationHours(surplusShift))
+            );
+
+            const gapSlots = getEligibleStandardSlotsForEntry(gapAvail);
+            const chosenSlot =
+              gapSlots.length > 0
+                ? [...gapSlots].sort((a, b) => b.hours - a.hours)[0]
+                : STANDARD_SHIFT_SLOTS[3];
+
+            pushShiftToCell(emp.id, gapDateKey, {
+              id: createId('ai'),
+              employeeId: emp.id,
+              date: gapDateKey,
+              role: req.role,
+              subLabel: req.role === 'Cashier' ? 'Cashier dining' : undefined,
+              startTime: chosenSlot.startTime,
+              endTime: chosenSlot.endTime,
+              isManual: false,
+              note: emp.skills.includes(req.role)
+                ? 'Điều chỉnh ngày nghỉ luân phiên để đủ định biên'
+                : 'Điều chỉnh ngày nghỉ & hỗ trợ chéo vị trí',
+            });
+            rebalanced = true;
+            break;
+          }
+          if (rebalanced) break;
+
+          // Step R3: If no surplus role exists on otherDay, have a coworker on otherDay split 06-14 into 2x4h
+          // so `emp` can be freed from otherDay to cover gapDay!
+          for (const otherDay of weekDays) {
+            if (otherDay.dateStr === gapDateKey) continue;
+            const otherCellKey = `${emp.id}_${otherDay.dateStr}`;
+            if (manualDayKeys.has(otherCellKey)) continue;
+            const otherList = aiWorkByCell.get(otherCellKey);
+            if (!otherList || otherList.length !== 1) continue;
+            const shiftToCover = otherList[0];
+
+            const coverWorker = employees.find((coworker) => {
+              if (coworker.id === emp.id) return false;
+              const cwKey = `${coworker.id}_${otherDay.dateStr}`;
+              if (manualDayKeys.has(cwKey)) return false;
+              const cwList = aiWorkByCell.get(cwKey);
+              return (
+                cwList &&
+                cwList.length === 1 &&
+                cwList[0].startTime === '06:00' &&
+                cwList[0].endTime === '14:00'
+              );
+            });
+
+            if (!coverWorker) continue;
+            const cwKey = `${coverWorker.id}_${otherDay.dateStr}`;
+            const cwList = aiWorkByCell.get(cwKey)!;
+            cwList[0] = {
+              ...cwList[0],
+              endTime: '10:00',
+              note: 'Chia ca 4h để luân phiên ngày nghỉ',
+            };
+            pushShiftToCell(coverWorker.id, otherDay.dateStr, {
+              id: createId('ai'),
+              employeeId: coverWorker.id,
+              date: otherDay.dateStr,
+              role: shiftToCover.role,
+              subLabel: shiftToCover.role === 'Cashier' ? 'Cashier dining' : undefined,
+              startTime: '10:00',
+              endTime: '14:00',
+              isManual: false,
+              isOverBudget: true,
+              note: 'Kiêm ca 4h để luân phiên ngày nghỉ',
+            });
+            empWeeklyHours.set(
+              coverWorker.id,
+              Math.max(0, (empWeeklyHours.get(coverWorker.id) ?? 0) - 4)
+            );
+
+            aiWorkByCell.delete(otherCellKey);
+            empWorkDays.get(emp.id)?.delete(otherDay.dateStr);
+            empWeeklyHours.set(
+              emp.id,
+              Math.max(0, (empWeeklyHours.get(emp.id) ?? 0) - getShiftDurationHours(shiftToCover))
+            );
+
+            const gapSlots = getEligibleStandardSlotsForEntry(gapAvail);
+            const chosenSlot =
+              gapSlots.length > 0
+                ? [...gapSlots].sort((a, b) => b.hours - a.hours)[0]
+                : STANDARD_SHIFT_SLOTS[3];
+
+            pushShiftToCell(emp.id, gapDateKey, {
+              id: createId('ai'),
+              employeeId: emp.id,
+              date: gapDateKey,
+              role: req.role,
+              subLabel: req.role === 'Cashier' ? 'Cashier dining' : undefined,
+              startTime: chosenSlot.startTime,
+              endTime: chosenSlot.endTime,
+              isManual: false,
+              note: 'Điều chỉnh ngày nghỉ luân phiên để đủ định biên',
+            });
+            rebalanced = true;
+            break;
+          }
+          if (rebalanced) break;
+        }
+
+        if (!rebalanced) break;
+      }
+    }
+  }
+
+  // Phase B: Fill remaining registered-available employees up to regularMaxDays (always preserving >= 1 OFF day)
+  // Running this AFTER Phase A across all 7 days guarantees extra shifts on Mon-Fri never starve Sat/Sun coverage.
+  for (const day of weekDays) {
     const dayEvents = events.filter((e) => e.date === day.dateStr);
-    const preferServer = dayEvents.length > 0;
+    const preferService = dayEvents.length > 0;
 
     for (const emp of employees) {
       const cellKey = `${emp.id}_${day.dateStr}`;
       if (manualDayKeys.has(cellKey) || getCellWorkShifts(cellKey).length > 0) continue;
       const avail = availability[cellKey];
       if (!avail || !avail.available) continue;
-      const maxDays = emp.daysPerWeek ?? (emp.contractType === 'FT' ? 6 : 5);
-      const workSet = empWorkDays.get(emp.id);
-      if (workSet && workSet.size >= maxDays) continue;
+      if (!canTakeWorkOnDate(emp.id, day.dateStr, getRegularMaxDays(emp))) continue;
 
-      const slots = findMatchingStandardSlots(
-        timeToMinutes(avail.startTime),
-        timeToMinutes(avail.endTime)
-      );
+      const slots = getEligibleStandardSlotsForEntry(avail);
       if (slots.length === 0) continue;
 
       const allowedSkills = emp.skills.filter((r) => r !== 'OFF');
-      if (allowedSkills.length === 0) continue;
+      const bestSlot = [...slots].sort((a, b) => b.hours - a.hours)[0];
 
-      let chosenRole: ShiftRole = allowedSkills[0];
-      if (preferServer && allowedSkills.includes('Server')) {
-        chosenRole = 'Server';
-      } else if (
-        allowedSkills.includes('Server') &&
-        getDayRoleCount(day.dateStr, 'Server') < 3
-      ) {
-        chosenRole = 'Server';
+      let chosenRole: ShiftRole =
+        bestSlot.preferredRole && isValidWorkRole(bestSlot.preferredRole)
+          ? bestSlot.preferredRole
+          : allowedSkills[0] ?? 'Service';
+
+      if (!bestSlot.preferredRole) {
+        if (preferService && allowedSkills.includes('Service')) {
+          chosenRole = 'Service';
+        } else if (
+          allowedSkills.includes('Service') &&
+          getDayRoleCount(day.dateStr, 'Service') < 3
+        ) {
+          chosenRole = 'Service';
+        }
       }
 
-      const bestSlot = [...slots].sort((a, b) => b.hours - a.hours)[0];
       pushShiftToCell(emp.id, day.dateStr, {
         id: createId('ai'),
         employeeId: emp.id,
@@ -787,6 +1167,7 @@ export function reconcileAiSchedule(params: {
   }
 
   // Generate explicit OFF entries for unlocked days with no work shift
+  // Guaranteeing each employee has at least 1 OFF day per week
   const generatedShifts: ShiftEntry[] = [];
   for (const list of aiWorkByCell.values()) {
     generatedShifts.push(...list);

@@ -1,34 +1,34 @@
 import type { CellValidation, RoleConfig, ShiftEntry, ShiftRole } from '../types/schedule';
 
 export const ROLE_CONFIGS: Record<ShiftRole, RoleConfig> = {
-  Server: {
-    id: 'Server',
-    label: 'Server',
-    filterLabel: 'Server',
-    bgClass: 'bg-[#FDE68A]',
-    textClass: 'text-[#5C3404]',
-    borderClass: 'border-[#D99B26]',
-    swatchColor: '#F59E0B',
+  Service: {
+    id: 'Service',
+    label: 'Service',
+    filterLabel: 'Service',
+    bgClass: 'bg-[#FEF0B8]',
+    textClass: 'text-[#5C3A06]',
+    borderClass: 'border-[#D99F2B]',
+    swatchColor: '#E8A828',
     isWorkShift: true,
   },
   Host: {
     id: 'Host',
     label: 'Host',
     filterLabel: 'Host',
-    bgClass: 'bg-[#C7EEF2]',
-    textClass: 'text-[#0C4148]',
-    borderClass: 'border-[#3FA6B2]',
-    swatchColor: '#2CB1BF',
+    bgClass: 'bg-[#D0EFF3]',
+    textClass: 'text-[#0D434A]',
+    borderClass: 'border-[#45A7B3]',
+    swatchColor: '#36A8B5',
     isWorkShift: true,
   },
   Cashier: {
     id: 'Cashier',
     label: 'Cashier',
     filterLabel: 'Cashier',
-    bgClass: 'bg-[#FAD2CC]',
-    textClass: 'text-[#6E1E1E]',
-    borderClass: 'border-[#D97B6E]',
-    swatchColor: '#E57A6D',
+    bgClass: 'bg-[#FADBD6]',
+    textClass: 'text-[#6E2321]',
+    borderClass: 'border-[#D98276]',
+    swatchColor: '#DC7C70',
     isWorkShift: true,
   },
   'Shift leader': {
@@ -47,7 +47,7 @@ export const ROLE_CONFIGS: Record<ShiftRole, RoleConfig> = {
     filterLabel: 'BKT (Booking)',
     bgClass: 'bg-white',
     textClass: 'text-[#0F2C30]',
-    borderClass: 'border-[#5C8991]',
+    borderClass: 'border-[#66929A]',
     swatchColor: '#FFFFFF',
     isWorkShift: true,
   },
@@ -55,29 +55,29 @@ export const ROLE_CONFIGS: Record<ShiftRole, RoleConfig> = {
     id: 'Dọn bàn',
     label: 'Dọn bàn (ngày chay)',
     filterLabel: 'Dọn bàn (ngày chay)',
-    bgClass: 'bg-[#FED7AA]',
-    textClass: 'text-[#7C2D12]',
-    borderClass: 'border-[#EA8C42]',
-    swatchColor: '#F97316',
+    bgClass: 'bg-[#FCE1C8]',
+    textClass: 'text-[#733214]',
+    borderClass: 'border-[#DF8B49]',
+    swatchColor: '#E88A3E',
     isWorkShift: true,
   },
   'BKT shipper': {
     id: 'BKT shipper',
     label: 'BKT đặt shipper (ngày chay)',
     filterLabel: 'BKT đặt shipper (ngày chay)',
-    bgClass: 'bg-[#A7F3D0]',
-    textClass: 'text-[#064E3B]',
-    borderClass: 'border-[#10B981]',
-    swatchColor: '#10B981',
+    bgClass: 'bg-[#CFF1E3]',
+    textClass: 'text-[#0E4D3B]',
+    borderClass: 'border-[#319F77]',
+    swatchColor: '#28A275',
     isWorkShift: true,
   },
   Training: {
     id: 'Training',
     label: 'Training',
     filterLabel: 'Chuyên môn · họp · training',
-    bgClass: 'bg-[#DCE7EA]',
-    textClass: 'text-[#16363C]',
-    borderClass: 'border-[#7E9BA2]',
+    bgClass: 'bg-[#E0EBEE]',
+    textClass: 'text-[#1A3D44]',
+    borderClass: 'border-[#84A2A9]',
     swatchColor: '#8CA7AE',
     isWorkShift: true,
   },
@@ -87,14 +87,14 @@ export const ROLE_CONFIGS: Record<ShiftRole, RoleConfig> = {
     filterLabel: 'OFF',
     bgClass: 'bg-[#4A6268]',
     textClass: 'text-white',
-    borderClass: 'border-[#33464B]',
+    borderClass: 'border-[#35494E]',
     swatchColor: '#4A6268',
     isWorkShift: false,
   },
 };
 
 export const ROLE_ORDER: ShiftRole[] = [
-  'Server',
+  'Service',
   'Host',
   'Cashier',
   'Shift leader',
@@ -106,7 +106,7 @@ export const ROLE_ORDER: ShiftRole[] = [
 ];
 
 export const WORK_ROLES: ShiftRole[] = [
-  'Server',
+  'Service',
   'Host',
   'Cashier',
   'Shift leader',
@@ -115,6 +115,18 @@ export const WORK_ROLES: ShiftRole[] = [
   'BKT shipper',
   'Training',
 ];
+
+export function normalizeShiftRole(raw: unknown): ShiftRole | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === 'Server' || trimmed === 'server' || trimmed === 'Service' || trimmed === 'service') {
+    return 'Service';
+  }
+  if (trimmed in ROLE_CONFIGS) {
+    return trimmed as ShiftRole;
+  }
+  return undefined;
+}
 
 export interface StandardShiftSlot {
   id: string;
@@ -259,3 +271,57 @@ export function normalizeVietnameseKey(input: string): string {
     .replace(/\s+/g, ' ');
 }
 
+const STAFF_CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const STAFF_CODE_DIGITS = '23456789';
+const STAFF_CODE_ALL = STAFF_CODE_LETTERS + STAFF_CODE_DIGITS;
+
+export function normalizeStaffCode(input: unknown): string {
+  if (typeof input !== 'string') return '';
+  return input.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Validates that the staff ID has exactly 8 alphanumeric chars (with at least 1 letter and 1 digit)
+ * plus '-' separator(s), e.g. "A7K2-9M4P".
+ */
+export function isValidStaffCode(input: unknown): boolean {
+  const code = normalizeStaffCode(input);
+  if (!code.includes('-')) return false;
+  if (!/^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(code)) return false;
+  const stripped = code.replace(/-/g, '');
+  if (stripped.length !== 8) return false;
+  return /[A-Z]/.test(stripped) && /[0-9]/.test(stripped);
+}
+
+export function generateStaffCode(existingCodes?: Set<string>): string {
+  const pick = (pool: string) => pool[Math.floor(Math.random() * pool.length)];
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const chars = [
+      pick(STAFF_CODE_LETTERS),
+      pick(STAFF_CODE_LETTERS),
+      pick(STAFF_CODE_DIGITS),
+      pick(STAFF_CODE_DIGITS),
+      pick(STAFF_CODE_ALL),
+      pick(STAFF_CODE_ALL),
+      pick(STAFF_CODE_ALL),
+      pick(STAFF_CODE_ALL),
+    ];
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    const candidate = `${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}`;
+    if (!existingCodes || !existingCodes.has(candidate)) {
+      existingCodes?.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `NV${Date.now().toString(36).toUpperCase().slice(-2)}-${Math.random()
+    .toString(36)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '7')
+    .slice(0, 4)
+    .padEnd(4, '9')}`;
+  existingCodes?.add(fallback);
+  return fallback;
+}

@@ -90,12 +90,58 @@ export function formatFullSlashWeekRange(mondayStr: string): string {
   return `${startD}/${startM} – ${endD}/${endM}/${endY}`;
 }
 
-export function formatTimestampVN(date: Date): string {
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  const ss = String(date.getSeconds()).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  const mo = String(date.getMonth() + 1).padStart(2, '0');
-  const yyyy = date.getFullYear();
-  return `${hh}:${mm}:${ss} ${dd}/${mo}/${yyyy}`;
+export const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+
+export function getVietnamDateParts(date: Date = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: VIETNAM_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(date);
+  const read = (type: Intl.DateTimeFormatPartTypes): number => {
+    const val = parts.find((p) => p.type === type)?.value ?? '0';
+    return Number(val);
+  };
+  const hour = read('hour') % 24;
+  return {
+    year: read('year'),
+    month: read('month'),
+    day: read('day'),
+    hour,
+    minute: read('minute'),
+    second: read('second'),
+  };
+}
+
+export function getVietnamDateISO(date: Date = new Date()): string {
+  const { year, month, day } = getVietnamDateParts(date);
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function getVietnamCurrentMonday(date: Date = new Date()): string {
+  const todayISO = getVietnamDateISO(date);
+  return getMondayOfWeek(parseISODate(todayISO));
+}
+
+export function formatTimestampVN(date: Date = new Date()): string {
+  const { year, month, day, hour, minute, second } = getVietnamDateParts(date);
+  const hh = String(hour).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
+  const ss = String(second).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  const mo = String(month).padStart(2, '0');
+  return `${hh}:${mm}:${ss} ${dd}/${mo}/${year}`;
 }
